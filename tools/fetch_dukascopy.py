@@ -62,7 +62,7 @@ def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, 
     url = (f"{BASE}/{symbol}/{hour.year:04d}/{hour.month - 1:02d}/"
            f"{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
     last_err = None
-    for attempt in range(5):
+    for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=30) as resp:
@@ -76,7 +76,7 @@ def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, 
             last_err = e
         except Exception as e:  # noqa: BLE001 - retry any transient failure
             last_err = e
-        time.sleep(3 * (attempt + 1))
+        time.sleep(1 * (attempt + 1))
     else:
         # Dukascopy intermittently 503s individual hours (and some GH
         # runner IPs). Treat as a data gap; caller enforces a gap budget.
@@ -100,7 +100,7 @@ def main() -> int:
     ap.add_argument("--start", required=True, help="YYYY-MM-DD (UTC, inclusive)")
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
     ap.add_argument("--out", default="data")
-    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
 
     start = dt.datetime.fromisoformat(args.start).replace(tzinfo=dt.timezone.utc)
