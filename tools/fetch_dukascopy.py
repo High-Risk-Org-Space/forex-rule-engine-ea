@@ -66,14 +66,14 @@ def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, 
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 raw = resp.read()
             break
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return []  # weekend / holiday hour
-            if e.code == 503 and hour.weekday() >= 5:
-                return []  # Dukascopy serves 503 for some weekend hours
+            if e.code == 503:
+                return []  # gap; Dukascopy throttles some runner IPs
             last_err = e
         except Exception as e:  # noqa: BLE001 - retry any transient failure
             last_err = e
@@ -101,7 +101,7 @@ def fetch_candles_day(symbol: str, day: dt.datetime, side: str):
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 raw = resp.read()
             break
         except urllib.error.HTTPError as e:
@@ -135,7 +135,7 @@ def main() -> int:
     ap.add_argument("--start", required=True, help="YYYY-MM-DD (UTC, inclusive)")
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
     ap.add_argument("--out", default="data")
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--warmup-days", type=int, default=0,
                     help="M1 candle warmup before start (bars only, no ticks)")
     args = ap.parse_args()
@@ -149,9 +149,13 @@ def main() -> int:
         h += dt.timedelta(hours=1)
 
     ticks: list[tuple[int, float, float, float, float]] = []
+    done = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         for chunk in pool.map(lambda hh: fetch_hour(args.symbol, hh), hours):
             ticks.extend(chunk)
+            done += 1
+            if done % 24 == 0:
+                print(f"fetched {done}/{len(hours)} hours, {len(ticks)} ticks", flush=True)
     ticks.sort(key=lambda t: t[0])
     if not ticks:
         print("ERROR: no ticks downloaded", file=sys.stderr)
