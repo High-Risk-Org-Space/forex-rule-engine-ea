@@ -11,6 +11,8 @@
 #property version "1.000"
 #property script_show_inputs false
 
+string g_diag = "";
+
 string CfgValue(const string text, const string key, const string fallback)
   {
    string lines[];
@@ -39,6 +41,13 @@ string ReadWholeFile(const string name)
    return text;
   }
 
+bool Chk(const bool result, const string what)
+  {
+   if(!result)
+      g_diag += what + ":" + IntegerToString(GetLastError()) + ";";
+   return result;
+  }
+
 bool SetupSymbol(const string name, const string base, const string profit,
                  const int digits, const double swapLong, const double swapShort)
   {
@@ -46,30 +55,30 @@ bool SetupSymbol(const string name, const string base, const string profit,
       Print("CustomSymbolCreate note: ", GetLastError(), " (may already exist)");
    double point = MathPow(10.0, -digits);
    bool ok = true;
-   ok &= CustomSymbolSetString(name, SYMBOL_CURRENCY_BASE, base);
-   ok &= CustomSymbolSetString(name, SYMBOL_CURRENCY_PROFIT, profit);
-   ok &= CustomSymbolSetString(name, SYMBOL_CURRENCY_MARGIN, base);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_DIGITS, digits);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_POINT, point);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_TRADE_TICK_SIZE, point);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_TRADE_CONTRACT_SIZE, 100000.0);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_TRADE_CALC_MODE, SYMBOL_CALC_MODE_FOREX);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_TRADE_MODE, SYMBOL_TRADE_MODE_FULL);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_SPREAD_FLOAT, true);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_VOLUME_MIN, 0.01);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_VOLUME_MAX, 50.0);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_VOLUME_STEP, 0.01);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_TRADE_STOPS_LEVEL, 0);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_TRADE_FREEZE_LEVEL, 0);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_FILLING_MODE,
-                                 SYMBOL_FILLING_IOC | SYMBOL_FILLING_FOK);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_SWAP_MODE, SYMBOL_SWAP_MODE_POINTS);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_SWAP_LONG, swapLong);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_SWAP_SHORT, swapShort);
-   ok &= CustomSymbolSetInteger(name, SYMBOL_SWAP_ROLLOVER3DAYS, WEDNESDAY);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_MARGIN_INITIAL, 0.0);
-   ok &= CustomSymbolSetDouble(name, SYMBOL_MARGIN_MAINTENANCE, 0.0);
+   ok &= Chk(CustomSymbolSetString(name, SYMBOL_CURRENCY_BASE, base), "SYMBOL_CURRENCY_BASE");
+   ok &= Chk(CustomSymbolSetString(name, SYMBOL_CURRENCY_PROFIT, profit), "SYMBOL_CURRENCY_PROFIT");
+   ok &= Chk(CustomSymbolSetString(name, SYMBOL_CURRENCY_MARGIN, base), "SYMBOL_CURRENCY_MARGIN");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_DIGITS, digits), "SYMBOL_DIGITS");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_POINT, point), "SYMBOL_POINT");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_TRADE_TICK_SIZE, point), "SYMBOL_TRADE_TICK_SIZE");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_TRADE_CONTRACT_SIZE, 100000.0), "SYMBOL_TRADE_CONTRACT_SIZE");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_CALC_MODE, SYMBOL_CALC_MODE_FOREX), "SYMBOL_TRADE_CALC_MODE");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_MODE, SYMBOL_TRADE_MODE_FULL), "SYMBOL_TRADE_MODE");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID), "SYMBOL_CHART_MODE");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_SPREAD_FLOAT, true), "SYMBOL_SPREAD_FLOAT");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MIN, 0.01), "SYMBOL_VOLUME_MIN");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MAX, 50.0), "SYMBOL_VOLUME_MAX");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_STEP, 0.01), "SYMBOL_VOLUME_STEP");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_STOPS_LEVEL, 0), "SYMBOL_TRADE_STOPS_LEVEL");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_FREEZE_LEVEL, 0), "SYMBOL_TRADE_FREEZE_LEVEL");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_FILLING_MODE,
+                                 SYMBOL_FILLING_IOC | SYMBOL_FILLING_FOK), "SYMBOL_FILLING_MODE");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_SWAP_MODE, SYMBOL_SWAP_MODE_POINTS), "SYMBOL_SWAP_MODE");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_SWAP_LONG, swapLong), "SYMBOL_SWAP_LONG");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_SWAP_SHORT, swapShort), "SYMBOL_SWAP_SHORT");
+   ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_SWAP_ROLLOVER3DAYS, WEDNESDAY), "SYMBOL_SWAP_ROLLOVER3DAYS");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_MARGIN_INITIAL, 0.0), "SYMBOL_MARGIN_INITIAL");
+   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_MARGIN_MAINTENANCE, 0.0), "SYMBOL_MARGIN_MAINTENANCE");
    if(!SymbolSelect(name, true))
       Print("SymbolSelect failed: ", GetLastError());
    return ok;
@@ -80,7 +89,7 @@ long ImportBars(const string name, const string file)
    int h = FileOpen(file, FILE_READ | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE)
      {
-      Print("Cannot open bars file, error ", GetLastError());
+      g_diag += "barsfile:" + IntegerToString(GetLastError()) + ";";
       return -1;
      }
    MqlRates rates[];
@@ -108,7 +117,7 @@ long ImportBars(const string name, const string file)
          int written = CustomRatesUpdate(name, rates);
          if(written < 0)
            {
-            Print("CustomRatesUpdate failed: ", GetLastError());
+            g_diag += "rates:" + IntegerToString(GetLastError()) + ";";
             FileClose(h);
             return -1;
            }
@@ -135,7 +144,7 @@ long ImportTicks(const string name, const string file)
    int h = FileOpen(file, FILE_READ | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE)
      {
-      Print("Cannot open ticks file, error ", GetLastError());
+      g_diag += "ticksfile:" + IntegerToString(GetLastError()) + ";";
       return -1;
      }
    MqlTick ticks[];
@@ -163,7 +172,7 @@ long ImportTicks(const string name, const string file)
          int written = CustomTicksAdd(name, ticks);
          if(written < 0)
            {
-            Print("CustomTicksAdd failed: ", GetLastError());
+            g_diag += "ticks:" + IntegerToString(GetLastError()) + ";";
             FileClose(h);
             return -1;
            }
@@ -205,8 +214,8 @@ void OnStart()
    int h = FileOpen("import.done", FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(h != INVALID_HANDLE)
      {
-      FileWriteString(h, StringFormat("symbol=%s\nbars=%I64d\nticks=%I64d\n",
-                                      name, bars, ticks));
+      FileWriteString(h, StringFormat("symbol=%s\nbars=%I64d\nticks=%I64d\ndiag=%s\n",
+                                      name, bars, ticks, g_diag));
       FileClose(h);
      }
    if(bars < 0 || ticks < 0)
