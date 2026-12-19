@@ -17,7 +17,7 @@
 //|             RSI(VALUE), EMA(CLOSE_MINUS_EMA_PIPS), ATR(VALUE_PIPS)|
 //+------------------------------------------------------------------+
 #property strict
-#property version "0.100"
+#property version "1.000"
 #property description "Generic condition-string rule engine. Dummy defaults; supply real conditions outside the repo."
 
 #include <Trade\Trade.mqh>

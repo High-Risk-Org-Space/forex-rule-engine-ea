@@ -18,7 +18,7 @@
 //|   RSI(VALUE), EMA(CLOSE_MINUS_EMA_PIPS), ATR(VALUE_PIPS)         |
 //+------------------------------------------------------------------+
 #property strict
-#property version "1.00"
+#property version "1.000"
 #property description "Aggressive side-sleeve trend compounder. Dummy defaults; real conditions supplied outside repo."
 
 #include <Trade\Trade.mqh>
