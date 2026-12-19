@@ -78,7 +78,10 @@ def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, 
             last_err = e
         time.sleep(3 * (attempt + 1))
     else:
-        raise RuntimeError(f"failed {url}: {last_err}")
+        # Dukascopy intermittently 503s individual hours (and some GH
+        # runner IPs). Treat as a data gap; caller enforces a gap budget.
+        print(f"WARN missing hour {hour.isoformat()}: {last_err}", file=sys.stderr)
+        return []
     if not raw:
         return []
     data = lzma.decompress(raw)
@@ -97,7 +100,7 @@ def main() -> int:
     ap.add_argument("--start", required=True, help="YYYY-MM-DD (UTC, inclusive)")
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
     ap.add_argument("--out", default="data")
-    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--workers", type=int, default=2)
     args = ap.parse_args()
 
     start = dt.datetime.fromisoformat(args.start).replace(tzinfo=dt.timezone.utc)
