@@ -1,0 +1,77 @@
+name: mt5-compile
+
+on:
+  push:
+    paths:
+      - "MQL5/**"
+      - ".github/workflows/mt5-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mt5-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and verify MT5 installer
+        shell: pwsh
+        run: |
+          $url = "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\mt5setup.exe"
+          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\mt5setup.exe"
+          if ($sig.Status -ne "Valid") { throw "Installer signature not valid: $($sig.Status)" }
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+
+      - name: Install MT5 (portable layout)
+        shell: pwsh
+        run: |
+          Start-Process "$env:RUNNER_TEMP\mt5setup.exe" `
+            -ArgumentList '/auto','/path:"C:\MT5"' -Wait
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "C:\MT5\MetaEditor64.exe")) {
+            if ((Get-Date) -gt $deadline) { throw "MetaEditor64.exe not installed in time" }
+            Start-Sleep -Seconds 5
+          }
+
+      - name: First run to unpack standard library
+        shell: pwsh
+        run: |
+          $p = Start-Process "C:\MT5\terminal64.exe" -ArgumentList '/portable' -PassThru
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "C:\MT5\MQL5\Include\Trade\Trade.mqh")) {
+            if ((Get-Date) -gt $deadline) { throw "Standard library not unpacked in time" }
+            Start-Sleep -Seconds 5
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: Compile EAs
+        shell: pwsh
+        run: |
+          foreach ($ea in @("RuleEngineEA", "SleeveEA")) {
+            Copy-Item "MQL5\Experts\$ea.mq5" "C:\MT5\MQL5\Experts\$ea.mq5" -Force
+            $log = "C:\MT5\compile-$ea.log"
+            if (Test-Path $log) { Remove-Item $log -Force }
+            & "C:\MT5\MetaEditor64.exe" /portable `
+              /compile:"C:\MT5\MQL5\Experts\$ea.mq5" /log:"$log"
+            $deadline = (Get-Date).AddMinutes(3)
+            while (-not (Test-Path $log)) {
+              if ((Get-Date) -gt $deadline) { throw "Compile log not written for $ea" }
+              Start-Sleep -Seconds 3
+            }
+            Start-Sleep -Seconds 3
+            $text = Get-Content $log -Encoding Unicode -Raw
+            Write-Host $text
+            if ($text -notmatch "Result:\s*0 errors") { throw "Compilation failed for $ea" }
+            if (-not (Test-Path "C:\MT5\MQL5\Experts\$ea.ex5")) { throw "No .ex5 produced for $ea" }
+            Write-Host "$ea compile OK."
+          }
+          Write-Host "No artifacts uploaded by design."

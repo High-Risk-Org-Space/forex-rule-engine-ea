@@ -1,0 +1,800 @@
+//+------------------------------------------------------------------+
+//| SleeveEA.mq5 — aggressive side-sleeve trend compounder (v1)      |
+//|                                                                  |
+//| Role: isolated side sleeve. Main long-term book lives elsewhere  |
+//| and shares no margin with this account. Inside the sleeve:       |
+//| trend-episode state machine, core runner + scalp tranches,      |
+//| fixed-fractional compounding sizing, anti-martingale adds,       |
+//| hard episode budget + peak giveback halt, pre-order risk checks. |
+//|                                                                  |
+//| Strategy is data: condition strings passed as inputs. Defaults   |
+//| are a public dummy example. Real condition sets are supplied    |
+//| outside the repository and are never printed or logged.          |
+//| Live trading is OFF by default; tester is always allowed.        |
+//|                                                                  |
+//| Grammar (AND only): TF:INDICATOR(params).FIELD@shift OP value    |
+//|   H4:MACD(12,26,9).MAIN@1>0   M15:BOLL(20,2).PCTB@1<15           |
+//| Indicators: MACD(MAIN|SIGNAL|HIST), BOLL(PCTB|UPPER|LOWER|MID),  |
+//|   RSI(VALUE), EMA(CLOSE_MINUS_EMA_PIPS), ATR(VALUE_PIPS)         |
+//+------------------------------------------------------------------+
+#property strict
+#property version "1.00"
+#property description "Aggressive side-sleeve trend compounder. Dummy defaults; real conditions supplied outside repo."
+
+#include <Trade\Trade.mqh>
+
+//--- strategy condition sets (dummy public example)
+input string InpTrendLong   = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1>0;H4:MACD(12,26,9).MAIN@1>0";
+input string InpTrendShort  = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1<0;H4:MACD(12,26,9).MAIN@1<0";
+input string InpEntryLong   = "M15:RSI(14).VALUE@1<35;M15:BOLL(20,2).PCTB@1<15";
+input string InpEntryShort  = "M15:RSI(14).VALUE@1>65;M15:BOLL(20,2).PCTB@1>85";
+input ENUM_TIMEFRAMES InpSignalTimeframe = PERIOD_M15;
+
+//--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
+input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
+input double InpEpisodeBudgetPercent  = 7.5;   // max loss per trend episode
+input double InpGivebackPercent       = 3.0;   // peak-to-trough halt inside episode
+input double InpDailyLossHaltPercent  = 4.0;   // stop for the day
+input int    InpMaxAttemptsPerEpisode = 30;
+input int    InpMaxConcurrentTranches = 6;
+input int    InpMaxEntriesPerDay      = 20;
+input double InpMaxEffectiveLeverage  = 5.0;   // aggregate notional / equity cap
+input double InpMaxMarginUsePercent   = 35.0;  // margin / equity cap
+input double InpMinFreeMarginPercent  = 50.0;  // free margin after order, % of equity
+input int    InpAtrPeriod             = 14;
+input double InpCoreSlAtrMult         = 2.0;
+input double InpCoreTpR               = 3.0;   // core target in R
+input double InpScalpSlAtrMult        = 1.5;
+input double InpScalpTpR              = 1.0;   // scalp target in R
+input double InpTrailAtrMult          = 2.0;
+input int    InpMaxSpreadPoints       = 30;
+input double InpMinTargetCostMultiple = 4.0;   // target >= N x spread distance
+input int    InpEntryCooldownMinutes  = 15;
+input int    InpSessionStartHour      = 8;     // server time
+input int    InpSessionEndHour        = 23;    // server time, exclusive
+input long   InpMagic                 = 20261220;
+input bool   InpEnableLiveTrading     = false;
+
+struct Condition
+  {
+   ENUM_TIMEFRAMES tf;
+   string          indicator;
+   double          p1, p2, p3;
+   string          field;
+   int             shift;
+   string          op;
+   double          value;
+   int             handle;
+  };
+
+struct PosMeta
+  {
+   ulong  ticket;
+   bool   isCore;
+   double riskDist;    // initial SL distance in price terms (1R)
+   bool   partialDone;
+  };
+
+enum EpisodeState { STATE_FLAT = 0, STATE_LONG = 1, STATE_SHORT = -1 };
+
+Condition    g_trendLong[], g_trendShort[], g_entryLong[], g_entryShort[];
+PosMeta      g_meta[];
+CTrade       g_trade;
+int          g_atrHandle = INVALID_HANDLE;
+datetime     g_lastBarTime = 0;
+EpisodeState g_state = STATE_FLAT;
+double       g_episodeStartEquity = 0.0;
+double       g_episodePeakEquity  = 0.0;
+int          g_attempts = 0;
+datetime     g_cooldownUntil = 0;
+datetime     g_lastEntryTime = 0;
+int          g_winStreak = 0, g_lossStreak = 0;
+int          g_dayKey = 0;
+double       g_dayStartEquity = 0.0;
+int          g_entriesToday = 0;
+bool         g_dayHalted = false;
+
+//+------------------------------------------------------------------+
+//| Condition-string parser / evaluator (same grammar as v0)         |
+//+------------------------------------------------------------------+
+string Trim(string s)
+  {
+   StringTrimLeft(s);
+   StringTrimRight(s);
+   return s;
+  }
+
+ENUM_TIMEFRAMES ParseTimeframe(const string s)
+  {
+   if(s == "M1")  return PERIOD_M1;
+   if(s == "M5")  return PERIOD_M5;
+   if(s == "M15") return PERIOD_M15;
+   if(s == "M30") return PERIOD_M30;
+   if(s == "H1")  return PERIOD_H1;
+   if(s == "H4")  return PERIOD_H4;
+   if(s == "D1")  return PERIOD_D1;
+   return PERIOD_CURRENT;
+  }
+
+bool ParseCondition(const string raw, Condition &c)
+  {
+   string s = Trim(raw);
+   int colon = StringFind(s, ":");
+   int open  = StringFind(s, "(");
+   int close = StringFind(s, ")");
+   if(colon <= 0 || open <= colon || close <= open)
+      return false;
+   c.tf = ParseTimeframe(Trim(StringSubstr(s, 0, colon)));
+   if(c.tf == PERIOD_CURRENT)
+      return false;
+   c.indicator = Trim(StringSubstr(s, colon + 1, open - colon - 1));
+   string params[];
+   int nParams = StringSplit(StringSubstr(s, open + 1, close - open - 1), ',', params);
+   c.p1 = (nParams > 0 ? StringToDouble(Trim(params[0])) : 0.0);
+   c.p2 = (nParams > 1 ? StringToDouble(Trim(params[1])) : 0.0);
+   c.p3 = (nParams > 2 ? StringToDouble(Trim(params[2])) : 0.0);
+   string rest = Trim(StringSubstr(s, close + 1));
+   if(StringSubstr(rest, 0, 1) != ".")
+      return false;
+   rest = StringSubstr(rest, 1);
+   int opPos = -1;
+   for(int i = 0; i < StringLen(rest); i++)
+     {
+      string ch = StringSubstr(rest, i, 1);
+      if(ch == "<" || ch == ">") { opPos = i; break; }
+     }
+   if(opPos <= 0)
+      return false;
+   string fieldPart = Trim(StringSubstr(rest, 0, opPos));
+   c.shift = 1;
+   int at = StringFind(fieldPart, "@");
+   if(at >= 0)
+     {
+      c.shift = (int)StringToInteger(Trim(StringSubstr(fieldPart, at + 1)));
+      fieldPart = Trim(StringSubstr(fieldPart, 0, at));
+     }
+   c.field = fieldPart;
+   if(c.shift < 0 || c.shift > 100)
+      return false;
+   string tail = Trim(StringSubstr(rest, opPos));
+   if(StringSubstr(tail, 1, 1) == "=")
+     {
+      c.op = StringSubstr(tail, 0, 2);
+      c.value = StringToDouble(Trim(StringSubstr(tail, 2)));
+     }
+   else
+     {
+      c.op = StringSubstr(tail, 0, 1);
+      c.value = StringToDouble(Trim(StringSubstr(tail, 1)));
+     }
+   c.handle = INVALID_HANDLE;
+   return true;
+  }
+
+int CreateHandle(const Condition &c)
+  {
+   if(c.indicator == "MACD")
+      return iMACD(_Symbol, c.tf, (int)c.p1, (int)c.p2, (int)c.p3, PRICE_CLOSE);
+   if(c.indicator == "BOLL")
+      return iBands(_Symbol, c.tf, (int)c.p1, 0, c.p2, PRICE_CLOSE);
+   if(c.indicator == "RSI")
+      return iRSI(_Symbol, c.tf, (int)c.p1, PRICE_CLOSE);
+   if(c.indicator == "EMA")
+      return iMA(_Symbol, c.tf, (int)c.p1, 0, MODE_EMA, PRICE_CLOSE);
+   if(c.indicator == "ATR")
+      return iATR(_Symbol, c.tf, (int)c.p1);
+   return INVALID_HANDLE;
+  }
+
+bool ParseGroup(const string text, Condition &group[])
+  {
+   ArrayResize(group, 0);
+   if(Trim(text) == "")
+      return false;
+   string parts[];
+   int n = StringSplit(text, ';', parts);
+   for(int i = 0; i < n; i++)
+     {
+      if(Trim(parts[i]) == "")
+         continue;
+      Condition c;
+      if(!ParseCondition(parts[i], c))
+         return false;
+      c.handle = CreateHandle(c);
+      if(c.handle == INVALID_HANDLE)
+         return false;
+      int idx = ArraySize(group);
+      ArrayResize(group, idx + 1);
+      group[idx] = c;
+     }
+   return ArraySize(group) > 0;
+  }
+
+double PipSize()
+  {
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   return (digits == 3 || digits == 5) ? point * 10.0 : point;
+  }
+
+bool BufferValue(const int handle, const int buffer, const int shift, double &out)
+  {
+   double buf[];
+   if(CopyBuffer(handle, buffer, shift, 1, buf) != 1)
+      return false;
+   out = buf[0];
+   return true;
+  }
+
+bool ConditionValue(const Condition &c, double &out)
+  {
+   double a = 0.0, b = 0.0;
+   if(c.indicator == "MACD")
+     {
+      if(c.field == "MAIN")   return BufferValue(c.handle, 0, c.shift, out);
+      if(c.field == "SIGNAL") return BufferValue(c.handle, 1, c.shift, out);
+      if(c.field == "HIST")
+        {
+         if(!BufferValue(c.handle, 0, c.shift, a)) return false;
+         if(!BufferValue(c.handle, 1, c.shift, b)) return false;
+         out = a - b;
+         return true;
+        }
+      return false;
+     }
+   if(c.indicator == "BOLL")
+     {
+      if(c.field == "MID")   return BufferValue(c.handle, 0, c.shift, out);
+      if(c.field == "UPPER") return BufferValue(c.handle, 1, c.shift, out);
+      if(c.field == "LOWER") return BufferValue(c.handle, 2, c.shift, out);
+      if(c.field == "PCTB")
+        {
+         if(!BufferValue(c.handle, 1, c.shift, a)) return false;
+         if(!BufferValue(c.handle, 2, c.shift, b)) return false;
+         double close = iClose(_Symbol, c.tf, c.shift);
+         if(close == 0.0 || a == b) return false;
+         out = (close - b) / (a - b) * 100.0;
+         return true;
+        }
+      return false;
+     }
+   if(c.indicator == "RSI" && c.field == "VALUE")
+      return BufferValue(c.handle, 0, c.shift, out);
+   if(c.indicator == "EMA" && c.field == "CLOSE_MINUS_EMA_PIPS")
+     {
+      if(!BufferValue(c.handle, 0, c.shift, a)) return false;
+      double close = iClose(_Symbol, c.tf, c.shift);
+      if(close == 0.0) return false;
+      out = (close - a) / PipSize();
+      return true;
+     }
+   if(c.indicator == "ATR" && c.field == "VALUE_PIPS")
+     {
+      if(!BufferValue(c.handle, 0, c.shift, a)) return false;
+      out = a / PipSize();
+      return true;
+     }
+   return false;
+  }
+
+bool EvalGroup(Condition &group[])
+  {
+   for(int i = 0; i < ArraySize(group); i++)
+     {
+      double v;
+      if(!ConditionValue(group[i], v))
+         return false;
+      string op = group[i].op;
+      double t = group[i].value;
+      bool ok = (op == "<"  && v <  t) || (op == "<=" && v <= t) ||
+                (op == ">"  && v >  t) || (op == ">=" && v >= t);
+      if(!ok)
+         return false;
+     }
+   return true;
+  }
+
+void ReleaseGroup(Condition &group[])
+  {
+   for(int i = 0; i < ArraySize(group); i++)
+      if(group[i].handle != INVALID_HANDLE)
+         IndicatorRelease(group[i].handle);
+  }
+
+//+------------------------------------------------------------------+
+//| Position / account helpers                                       |
+//+------------------------------------------------------------------+
+bool IsOwnPosition()
+  {
+   return PositionGetString(POSITION_SYMBOL) == _Symbol &&
+          PositionGetInteger(POSITION_MAGIC) == InpMagic;
+  }
+
+int OwnPositionCount()
+  {
+   int count = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetTicket(i) != 0 && IsOwnPosition())
+         count++;
+   return count;
+  }
+
+bool HasCorePosition()
+  {
+   for(int i = 0; i < ArraySize(g_meta); i++)
+      if(g_meta[i].isCore && PositionSelectByTicket(g_meta[i].ticket))
+         return true;
+   return false;
+  }
+
+int MetaIndex(const ulong ticket)
+  {
+   for(int i = 0; i < ArraySize(g_meta); i++)
+      if(g_meta[i].ticket == ticket)
+         return i;
+   return -1;
+  }
+
+void AddMeta(const ulong ticket, const bool isCore, const double riskDist)
+  {
+   int idx = ArraySize(g_meta);
+   ArrayResize(g_meta, idx + 1);
+   g_meta[idx].ticket = ticket;
+   g_meta[idx].isCore = isCore;
+   g_meta[idx].riskDist = riskDist;
+   g_meta[idx].partialDone = false;
+  }
+
+void PruneMeta()
+  {
+   for(int i = ArraySize(g_meta) - 1; i >= 0; i--)
+      if(!PositionSelectByTicket(g_meta[i].ticket))
+        {
+         int last = ArraySize(g_meta) - 1;
+         g_meta[i] = g_meta[last];
+         ArrayResize(g_meta, last);
+        }
+  }
+
+// Aggregate open risk in account currency: sum over ALL positions with a
+// stop (any symbol, any magic — the sleeve account should only run this EA,
+// but account-wide is the safe denominator).
+double AggregateOpenRisk()
+  {
+   double total = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      string sym = PositionGetString(POSITION_SYMBOL);
+      double sl = PositionGetDouble(POSITION_SL);
+      if(sl == 0.0)
+        {
+         total += AccountInfoDouble(ACCOUNT_EQUITY); // unstopped = full risk flag
+         continue;
+        }
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+      double tickSize = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+      double tickValue = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+      if(tickSize > 0.0)
+         total += MathAbs(entry - sl) / tickSize * tickValue * volume;
+     }
+   return total;
+  }
+
+void CloseAllOwn(const string reason)
+  {
+   ulong tickets[];
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket != 0 && IsOwnPosition())
+        {
+         int idx = ArraySize(tickets);
+         ArrayResize(tickets, idx + 1);
+         tickets[idx] = ticket;
+        }
+     }
+   for(int i = 0; i < ArraySize(tickets); i++)
+      g_trade.PositionClose(tickets[i]);
+   if(ArraySize(tickets) > 0)
+      Print("Episode closed: ", reason, " positions=", ArraySize(tickets));
+   ArrayResize(g_meta, 0);
+  }
+
+void EndEpisode(const string reason)
+  {
+   CloseAllOwn(reason);
+   g_state = STATE_FLAT;
+   g_attempts = 0;
+   g_episodeStartEquity = 0.0;
+   g_episodePeakEquity = 0.0;
+   g_cooldownUntil = TimeCurrent() + InpEntryCooldownMinutes * 60;
+  }
+
+double NormalizeLotsDown(double lots)
+  {
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double maxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step > 0.0)
+      lots = MathFloor(lots / step) * step;
+   return MathMin(lots, maxLot);
+  }
+
+double StreakMultiplier()
+  {
+   // Anti-martingale: size up modestly after wins, down after losses.
+   if(g_winStreak > 0)
+      return MathMin(1.0 + 0.15 * g_winStreak, 1.6);
+   if(g_lossStreak > 0)
+      return MathMax(1.0 - 0.2 * g_lossStreak, 0.5);
+   return 1.0;
+  }
+
+//+------------------------------------------------------------------+
+//| Entry with full pre-order checks. Any check fails => no order.  |
+//+------------------------------------------------------------------+
+bool TryEntry(const bool isLong)
+  {
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(equity <= 0.0)
+      return false;
+   double atr;
+   if(!BufferValue(g_atrHandle, 0, 1, atr) || atr <= 0.0)
+      return false;
+
+   bool isCore = !HasCorePosition();
+   double slDist = atr * (isCore ? InpCoreSlAtrMult : InpScalpSlAtrMult);
+   double tpDist = slDist * (isCore ? InpCoreTpR : InpScalpTpR);
+
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+   if(spreadPoints > InpMaxSpreadPoints)
+      return false;
+   // Cost gate: target must be a multiple of round-trip spread distance.
+   if(tpDist < InpMinTargetCostMultiple * spreadPoints * point)
+      return false;
+   long stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   if(slDist < stopsLevel * point || tpDist < stopsLevel * point)
+      return false;
+
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tickSize <= 0.0 || tickValue <= 0.0)
+      return false;
+
+   double riskMoney = equity * InpRiskPerEntryPercent / 100.0 * StreakMultiplier();
+   double lossPerLot = slDist / tickSize * tickValue;
+   double lots = NormalizeLotsDown(riskMoney / lossPerLot);
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(lots < minLot)
+     {
+      // Only accept min-lot if its risk is not far above intended.
+      if(lossPerLot * minLot > riskMoney * 1.5)
+         return false;
+      lots = minLot;
+     }
+   double actualRisk = lossPerLot * lots;
+
+   // Aggregate open-risk cap: never exceed the episode budget in open risk.
+   double budgetMoney = (g_episodeStartEquity > 0.0 ? g_episodeStartEquity : equity)
+                        * InpEpisodeBudgetPercent / 100.0;
+   if(AggregateOpenRisk() + actualRisk > budgetMoney)
+      return false;
+
+   ENUM_ORDER_TYPE orderType = isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double price = isLong ? tick.ask : tick.bid;
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double sl = NormalizeDouble(isLong ? price - slDist : price + slDist, digits);
+   double tp = NormalizeDouble(isLong ? price + tpDist : price - tpDist, digits);
+
+   double newMargin = 0.0;
+   if(!OrderCalcMargin(orderType, _Symbol, lots, price, newMargin))
+      return false;
+   double marginAfter = AccountInfoDouble(ACCOUNT_MARGIN) + newMargin;
+   if(marginAfter / equity * 100.0 > InpMaxMarginUsePercent)
+      return false;
+   double freeAfter = AccountInfoDouble(ACCOUNT_MARGIN_FREE) - newMargin;
+   if(freeAfter < equity * InpMinFreeMarginPercent / 100.0)
+      return false;
+   long accountLeverage = AccountInfoInteger(ACCOUNT_LEVERAGE);
+   if(accountLeverage > 0)
+     {
+      // Approximate aggregate notional from margin x leverage.
+      double effLeverage = marginAfter * accountLeverage / equity;
+      if(effLeverage > InpMaxEffectiveLeverage)
+         return false;
+     }
+
+   MqlTradeRequest req = {};
+   MqlTradeCheckResult chk = {};
+   req.action = TRADE_ACTION_DEAL;
+   req.symbol = _Symbol;
+   req.volume = lots;
+   req.type = orderType;
+   req.price = price;
+   req.sl = sl;
+   req.tp = tp;
+   req.deviation = 10;
+   req.magic = InpMagic;
+   req.comment = isCore ? "sleeve-core" : "sleeve-scalp";
+   if(!OrderCheck(req, chk) || chk.retcode != 0)
+      return false;
+
+   bool sent = isLong ? g_trade.Buy(lots, _Symbol, price, sl, tp, req.comment)
+                      : g_trade.Sell(lots, _Symbol, price, sl, tp, req.comment);
+   if(!sent || g_trade.ResultRetcode() != TRADE_RETCODE_DONE)
+     {
+      Print("Order failed, retcode=", g_trade.ResultRetcode());
+      return false;
+     }
+
+   // Register the newest own position as this tranche.
+   ulong newest = 0;
+   datetime newestTime = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !IsOwnPosition() || MetaIndex(ticket) >= 0)
+         continue;
+      datetime openTime = (datetime)PositionGetInteger(POSITION_TIME);
+      if(openTime >= newestTime)
+        {
+         newestTime = openTime;
+         newest = ticket;
+        }
+     }
+   if(newest != 0)
+      AddMeta(newest, isCore, slDist);
+   g_attempts++;
+   g_entriesToday++;
+   g_lastEntryTime = TimeCurrent();
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+//| Position management: partial TP, breakeven, core trailing        |
+//+------------------------------------------------------------------+
+void ManagePositions()
+  {
+   double atr;
+   if(!BufferValue(g_atrHandle, 0, 1, atr) || atr <= 0.0)
+      return;
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol, tick))
+      return;
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+
+   PruneMeta();
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !IsOwnPosition())
+         continue;
+      int mi = MetaIndex(ticket);
+      if(mi < 0)
+        {
+         // Unknown tranche (restart): adopt with SL distance as 1R.
+         double entry0 = PositionGetDouble(POSITION_PRICE_OPEN);
+         double sl0 = PositionGetDouble(POSITION_SL);
+         AddMeta(ticket, false, MathAbs(entry0 - sl0));
+         mi = MetaIndex(ticket);
+         if(mi < 0)
+            continue;
+        }
+      bool isLong = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl = PositionGetDouble(POSITION_SL);
+      double tp = PositionGetDouble(POSITION_TP);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+      double profitDist = isLong ? tick.bid - entry : entry - tick.ask;
+      double riskDist = g_meta[mi].riskDist;
+      if(riskDist <= 0.0)
+         continue;
+
+      // Scalp: bank half at 1R, move stop to breakeven.
+      if(!g_meta[mi].isCore && !g_meta[mi].partialDone && profitDist >= riskDist)
+        {
+         double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+         double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+         double closeVol = NormalizeLotsDown(volume * 0.5);
+         if(closeVol >= minLot && volume - closeVol >= minLot)
+            g_trade.PositionClosePartial(ticket, closeVol);
+         g_meta[mi].partialDone = true;
+         double be = NormalizeDouble(isLong ? entry + 2 * point : entry - 2 * point, digits);
+         if((isLong && be > sl) || (!isLong && (sl == 0.0 || be < sl)))
+            g_trade.PositionModify(ticket, be, tp);
+         continue;
+        }
+
+      // Core: breakeven at 1R, then ATR trail.
+      if(g_meta[mi].isCore && profitDist >= riskDist)
+        {
+         double trail = atr * InpTrailAtrMult;
+         double candidate = isLong ? MathMax(entry + 2 * point, tick.bid - trail)
+                                   : MathMin(entry - 2 * point, tick.ask + trail);
+         candidate = NormalizeDouble(candidate, digits);
+         long freeze = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+         double curPrice = isLong ? tick.bid : tick.ask;
+         if(MathAbs(curPrice - candidate) > freeze * point &&
+            ((isLong && candidate > sl) || (!isLong && (sl == 0.0 || candidate < sl))))
+            g_trade.PositionModify(ticket, candidate, tp);
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Episode / day risk supervision (every tick)                      |
+//+------------------------------------------------------------------+
+void Supervise()
+  {
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   int dayKey = dt.year * 1000 + dt.day_of_year;
+   if(dayKey != g_dayKey)
+     {
+      g_dayKey = dayKey;
+      g_dayStartEquity = equity;
+      g_entriesToday = 0;
+      g_dayHalted = false;
+     }
+   if(!g_dayHalted && g_dayStartEquity > 0.0 &&
+      equity <= g_dayStartEquity * (1.0 - InpDailyLossHaltPercent / 100.0))
+     {
+      g_dayHalted = true;
+      if(g_state != STATE_FLAT)
+         EndEpisode("daily loss halt");
+      Print("Daily loss halt triggered.");
+      return;
+     }
+   if(g_state == STATE_FLAT || g_episodeStartEquity <= 0.0)
+      return;
+   if(equity > g_episodePeakEquity)
+      g_episodePeakEquity = equity;
+   if(equity <= g_episodeStartEquity * (1.0 - InpEpisodeBudgetPercent / 100.0))
+      EndEpisode("episode budget exhausted");
+   else if(g_episodePeakEquity > g_episodeStartEquity &&
+           g_episodePeakEquity - equity >= g_episodeStartEquity * InpGivebackPercent / 100.0)
+      EndEpisode("peak giveback halt");
+  }
+
+bool InSession()
+  {
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   if(InpSessionStartHour <= InpSessionEndHour)
+      return dt.hour >= InpSessionStartHour && dt.hour < InpSessionEndHour;
+   return dt.hour >= InpSessionStartHour || dt.hour < InpSessionEndHour;
+  }
+
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(!ParseGroup(InpTrendLong, g_trendLong) ||
+      !ParseGroup(InpTrendShort, g_trendShort) ||
+      !ParseGroup(InpEntryLong, g_entryLong) ||
+      !ParseGroup(InpEntryShort, g_entryShort))
+     {
+      Print("Invalid condition set; refusing to start.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   g_atrHandle = iATR(_Symbol, InpSignalTimeframe, InpAtrPeriod);
+   if(g_atrHandle == INVALID_HANDLE)
+      return INIT_FAILED;
+   g_trade.SetExpertMagicNumber(InpMagic);
+   g_trade.SetTypeFillingBySymbol(_Symbol);
+   g_trade.SetDeviationInPoints(10);
+   Print("SleeveEA v1 initialised. Conditions are not logged.");
+   return INIT_SUCCEEDED;
+  }
+
+void OnDeinit(const int reason)
+  {
+   ReleaseGroup(g_trendLong);
+   ReleaseGroup(g_trendShort);
+   ReleaseGroup(g_entryLong);
+   ReleaseGroup(g_entryShort);
+   if(g_atrHandle != INVALID_HANDLE)
+      IndicatorRelease(g_atrHandle);
+  }
+
+void OnTradeTransaction(const MqlTradeTransaction &trans,
+                        const MqlTradeRequest &request,
+                        const MqlTradeResult &result)
+  {
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD)
+      return;
+   if(!HistoryDealSelect(trans.deal))
+      return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic)
+      return;
+   long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+   if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)
+      return;
+   double net = HistoryDealGetDouble(trans.deal, DEAL_PROFIT) +
+                HistoryDealGetDouble(trans.deal, DEAL_SWAP) +
+                HistoryDealGetDouble(trans.deal, DEAL_COMMISSION);
+   if(net > 0.0)      { g_winStreak++;  g_lossStreak = 0; }
+   else if(net < 0.0) { g_lossStreak++; g_winStreak = 0; }
+  }
+
+void OnTick()
+  {
+   bool inTester = (bool)MQLInfoInteger(MQL_TESTER);
+   if(!inTester && !InpEnableLiveTrading)
+      return;
+
+   Supervise();
+   ManagePositions();
+
+   datetime barTime = iTime(_Symbol, InpSignalTimeframe, 0);
+   if(barTime == 0 || barTime == g_lastBarTime)
+      return;
+   g_lastBarTime = barTime;
+
+   bool trendLong = EvalGroup(g_trendLong);
+   bool trendShort = EvalGroup(g_trendShort);
+
+   // Trend invalidation ends the episode, whatever is open.
+   if(g_state == STATE_LONG && !trendLong)
+     {
+      EndEpisode("long trend invalidated");
+      return;
+     }
+   if(g_state == STATE_SHORT && !trendShort)
+     {
+      EndEpisode("short trend invalidated");
+      return;
+     }
+
+   if(g_dayHalted || !InSession())
+      return;
+   if(TimeCurrent() < g_cooldownUntil)
+      return;
+   if(TimeCurrent() - g_lastEntryTime < InpEntryCooldownMinutes * 60)
+      return;
+   if(g_entriesToday >= InpMaxEntriesPerDay)
+      return;
+   if(OwnPositionCount() >= InpMaxConcurrentTranches)
+      return;
+
+   if(g_state == STATE_FLAT)
+     {
+      // Start an episode only when trend AND entry timing agree.
+      if(trendLong && EvalGroup(g_entryLong))
+        {
+         g_state = STATE_LONG;
+         g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+         g_episodePeakEquity = g_episodeStartEquity;
+         g_attempts = 0;
+         if(!TryEntry(true))
+            g_state = STATE_FLAT;
+        }
+      else if(trendShort && EvalGroup(g_entryShort))
+        {
+         g_state = STATE_SHORT;
+         g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+         g_episodePeakEquity = g_episodeStartEquity;
+         g_attempts = 0;
+         if(!TryEntry(false))
+            g_state = STATE_FLAT;
+        }
+      return;
+     }
+
+   // Inside an episode: keep harvesting pullbacks while trend holds.
+   if(g_attempts >= InpMaxAttemptsPerEpisode)
+      return;
+   if(g_state == STATE_LONG && trendLong && EvalGroup(g_entryLong))
+      TryEntry(true);
+   else if(g_state == STATE_SHORT && trendShort && EvalGroup(g_entryShort))
+      TryEntry(false);
+  }
+//+------------------------------------------------------------------+
