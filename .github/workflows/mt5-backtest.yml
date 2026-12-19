@@ -48,6 +48,9 @@ jobs:
       EA_TREND_SHORT: ${{ secrets.EA_TREND_SHORT }}
       EA_ENTRY_LONG: ${{ secrets.EA_ENTRY_LONG }}
       EA_ENTRY_SHORT: ${{ secrets.EA_ENTRY_SHORT }}
+      MT5_DEMO_LOGIN: ${{ secrets.MT5_DEMO_LOGIN }}
+      MT5_DEMO_PASSWORD: ${{ secrets.MT5_DEMO_PASSWORD }}
+      MT5_DEMO_SERVER: ${{ secrets.MT5_DEMO_SERVER }}
     steps:
       - uses: actions/checkout@v4
 
@@ -171,7 +174,14 @@ jobs:
           $custom = "${{ inputs.symbol }}_DUKA"
           $from = ([datetime]::Parse("${{ inputs.start }}")).ToString("yyyy.MM.dd")
           $to = ([datetime]::Parse("${{ inputs.end }}")).ToString("yyyy.MM.dd")
+          $login = if ($env:MT5_DEMO_LOGIN) { $env:MT5_DEMO_LOGIN } else { "0" }
+          $server = if ($env:MT5_DEMO_SERVER) { $env:MT5_DEMO_SERVER } else { "MetaQuotes-Demo" }
+          $passwordLine = if ($env:MT5_DEMO_PASSWORD) { "Password=$env:MT5_DEMO_PASSWORD" } else { "" }
           @"
+          [Common]
+          Login=$login
+          Server=$server
+          $passwordLine
           [Tester]
           Expert=SleeveEA
           Symbol=$custom
