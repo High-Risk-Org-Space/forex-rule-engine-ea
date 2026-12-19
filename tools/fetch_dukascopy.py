@@ -27,6 +27,7 @@ from pathlib import Path
 
 BASE = "https://datafeed.dukascopy.com/datafeed"
 REC = struct.Struct(">iiiff")  # ms offset, ask raw, bid raw, ask vol, bid vol
+CANDLE = struct.Struct(">5if")  # sec offset, open, close, low, high, volume
 
 
 def divisor(symbol: str) -> float:
@@ -93,6 +94,40 @@ def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, 
         out.append((base_ms + ms, bid_raw / div, ask_raw / div, bid_vol, ask_vol))
     return out
 
+def fetch_candles_day(symbol: str, day: dt.datetime, side: str):
+    """Daily M1 candle file: one request per day instead of 24 tick files."""
+    url = (f"{BASE}/{symbol}/{day.year:04d}/{day.month - 1:02d}/"
+           f"{day.day:02d}/{side}_candles_min_1.bi5")
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 503):
+                return {}
+        except Exception:
+            pass
+        time.sleep(attempt + 1)
+    else:
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = lzma.decompress(raw)
+    except lzma.LZMAError:
+        return {}
+    div = divisor(symbol)
+    out = {}
+    base = int(day.timestamp())
+    for off in range(0, len(data) - CANDLE.size + 1, CANDLE.size):
+        sec, o, c, lo, hi, vol = CANDLE.unpack_from(data, off)
+        utc = dt.datetime.fromtimestamp(base + sec, tz=dt.timezone.utc)
+        server = base + sec + server_offset_hours(utc) * 3600
+        out[server] = (o / div, hi / div, lo / div, c / div, vol)
+    return out
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -101,6 +136,8 @@ def main() -> int:
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
     ap.add_argument("--out", default="data")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--warmup-days", type=int, default=0,
+                    help="M1 candle warmup before start (bars only, no ticks)")
     args = ap.parse_args()
 
     start = dt.datetime.fromisoformat(args.start).replace(tzinfo=dt.timezone.utc)
@@ -155,6 +192,20 @@ def main() -> int:
             bar[3] = bid
             bar[4] += 1
             bar[5] = spread_points
+    if args.warmup_days > 0:
+        warm_start = start - dt.timedelta(days=args.warmup_days)
+        days = [warm_start + dt.timedelta(days=i) for i in range(args.warmup_days)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+            bid_days = list(pool.map(lambda d: fetch_candles_day(args.symbol, d, "BID"), days))
+            ask_days = list(pool.map(lambda d: fetch_candles_day(args.symbol, d, "ASK"), days))
+        for bid_day, ask_day in zip(bid_days, ask_days):
+            for minute, (o, hi, lo, c, vol) in bid_day.items():
+                if minute in bars:
+                    continue
+                spread = 10
+                if minute in ask_day:
+                    spread = max(0, round((ask_day[minute][3] - c) / point))
+                bars[minute] = [o, hi, lo, c, max(1, int(vol)), spread]
     bars_path = out_dir / "bars.csv"
     with bars_path.open("w", newline="") as f:
         for minute in sorted(bars):
