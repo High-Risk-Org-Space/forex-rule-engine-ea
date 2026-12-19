@@ -232,6 +232,5 @@ void OnStart()
                                       name, bars, ticks, g_diag));
       FileClose(h);
      }
-   if(bars < 0 || ticks < 0)
-      TerminalClose(1);
+   TerminalClose((bars < 0 || ticks < 0) ? 1 : 0);
   }
