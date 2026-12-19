@@ -51,11 +51,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch Dukascopy ticks (with warmup)
+      - name: Fetch HistData ticks (with warmup)
         shell: pwsh
         run: |
           $start = "${{ inputs.start }}"
-          python tools/fetch_dukascopy.py --symbol "${{ inputs.symbol }}" `
+          python tools/fetch_histdata.py --symbol "${{ inputs.symbol }}" `
             --start $start --end "${{ inputs.end }}" --warmup-days 30 --out data
 
       - name: Download and verify MT5 installer
