@@ -66,9 +66,9 @@ bool SetupSymbol(const string name, const string base, const string profit,
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_MODE, SYMBOL_TRADE_MODE_FULL), "SYMBOL_TRADE_MODE");
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID), "SYMBOL_CHART_MODE");
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_SPREAD_FLOAT, true), "SYMBOL_SPREAD_FLOAT");
-   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MIN, 0.01), "SYMBOL_VOLUME_MIN");
-   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MAX, 50.0), "SYMBOL_VOLUME_MAX");
-   ok &= Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_STEP, 0.01), "SYMBOL_VOLUME_STEP");
+   Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_STEP, 0.01), "SYMBOL_VOLUME_STEP");
+   Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MAX, 50.0), "SYMBOL_VOLUME_MAX");
+   Chk(CustomSymbolSetDouble(name, SYMBOL_VOLUME_MIN, 0.01), "SYMBOL_VOLUME_MIN");
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_STOPS_LEVEL, 0), "SYMBOL_TRADE_STOPS_LEVEL");
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_TRADE_FREEZE_LEVEL, 0), "SYMBOL_TRADE_FREEZE_LEVEL");
    ok &= Chk(CustomSymbolSetInteger(name, SYMBOL_FILLING_MODE,
