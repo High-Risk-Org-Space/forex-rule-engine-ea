@@ -93,6 +93,8 @@ long ImportBars(const string name, const string file)
       return -1;
      }
    MqlRates rates[];
+   ArrayResize(rates, 50000);
+   int count = 0;
    long total = 0;
    while(!FileIsEnding(h))
      {
@@ -102,8 +104,7 @@ long ImportBars(const string name, const string file)
       string p[];
       if(StringSplit(line, ',', p) < 7)
          continue;
-      int idx = ArraySize(rates);
-      ArrayResize(rates, idx + 1);
+      int idx = count++;
       rates[idx].time = (datetime)StringToInteger(p[0]);
       rates[idx].open = StringToDouble(p[1]);
       rates[idx].high = StringToDouble(p[2]);
@@ -112,7 +113,7 @@ long ImportBars(const string name, const string file)
       rates[idx].tick_volume = StringToInteger(p[5]);
       rates[idx].spread = (int)StringToInteger(p[6]);
       rates[idx].real_volume = 0;
-      if(ArraySize(rates) >= 50000)
+      if(count >= 50000)
         {
          int written = CustomRatesUpdate(name, rates);
          if(written < 0)
@@ -122,12 +123,13 @@ long ImportBars(const string name, const string file)
             return -1;
            }
          total += written;
-         ArrayResize(rates, 0);
+         count = 0;
         }
      }
    FileClose(h);
-   if(ArraySize(rates) > 0)
+   if(count > 0)
      {
+      ArrayResize(rates, count);
       int written = CustomRatesUpdate(name, rates);
       if(written < 0)
         {
@@ -148,6 +150,8 @@ long ImportTicks(const string name, const string file)
       return -1;
      }
    MqlTick ticks[];
+   ArrayResize(ticks, 50000);
+   int count = 0;
    long total = 0;
    while(!FileIsEnding(h))
      {
@@ -158,8 +162,7 @@ long ImportTicks(const string name, const string file)
       if(StringSplit(line, ',', p) < 5)
          continue;
       long epochMs = StringToInteger(p[0]);
-      int idx = ArraySize(ticks);
-      ArrayResize(ticks, idx + 1);
+      int idx = count++;
       ticks[idx].time = (datetime)(epochMs / 1000);
       ticks[idx].time_msc = epochMs;
       ticks[idx].bid = StringToDouble(p[1]);
@@ -167,7 +170,7 @@ long ImportTicks(const string name, const string file)
       ticks[idx].last = 0.0;
       ticks[idx].volume = (ulong)MathRound(StringToDouble(p[3]) + StringToDouble(p[4]));
       ticks[idx].flags = TICK_FLAG_BID | TICK_FLAG_ASK;
-      if(ArraySize(ticks) >= 50000)
+      if(count >= 50000)
         {
          int written = CustomTicksAdd(name, ticks);
          if(written < 0)
@@ -177,12 +180,13 @@ long ImportTicks(const string name, const string file)
             return -1;
            }
          total += written;
-         ArrayResize(ticks, 0);
+         count = 0;
         }
      }
    FileClose(h);
-   if(ArraySize(ticks) > 0)
+   if(count > 0)
      {
+      ArrayResize(ticks, count);
       int written = CustomTicksAdd(name, ticks);
       if(written < 0)
         {
