@@ -137,8 +137,12 @@ jobs:
           "@ | Set-Content "C:\MT5\import.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
             -ArgumentList '/portable','/config:C:\MT5\import.ini' -PassThru
-          if (-not $p.WaitForExit(600000)) {
+          if (-not $p.WaitForExit(300000)) {
             Stop-Process -Id $p.Id -Force
+            Get-Content "$files\import.progress" -ErrorAction SilentlyContinue
+            Get-ChildItem "C:\MT5\MQL5\Logs\*.log","C:\MT5\logs\*.log" -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 2 |
+              ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 30 -Encoding Unicode }
             throw "Import timed out"
           }
           if (-not (Test-Path "$files\import.done")) { throw "import.done missing" }

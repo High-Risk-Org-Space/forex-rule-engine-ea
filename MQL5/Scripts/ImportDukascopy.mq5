@@ -41,6 +41,13 @@ string ReadWholeFile(const string name)
    return text;
   }
 
+void Progress(const string stage)
+  {
+   int h = FileOpen("import.progress", FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(h != INVALID_HANDLE) { FileWriteString(h, stage); FileClose(h); }
+   Print("Import stage: ", stage);
+  }
+
 bool Chk(const bool result, const string what)
   {
    if(!result)
@@ -211,8 +218,11 @@ void OnStart()
    double swapShort = StringToDouble(CfgValue(cfg, "SWAP_SHORT", "0"));
 
    bool ok = SetupSymbol(name, base, profit, digits, swapLong, swapShort);
+   Progress("setup-done");
    long bars = ok ? ImportBars(name, barsFile) : -1;
+   Progress("bars-done");
    long ticks = (bars >= 0) ? ImportTicks(name, ticksFile) : -1;
+   Progress("ticks-done");
    PrintFormat("Import %s: bars=%I64d ticks=%I64d", name, bars, ticks);
 
    int h = FileOpen("import.done", FILE_WRITE | FILE_TXT | FILE_ANSI);
