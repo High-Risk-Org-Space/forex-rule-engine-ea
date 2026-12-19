@@ -3,3 +3,6 @@
 *.set
 conditions*.txt
 *.csv
+data/
+conditions.txt
+__pycache__/

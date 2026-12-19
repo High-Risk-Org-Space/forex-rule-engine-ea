@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Fetch Dukascopy tick data and emit MT5-importable CSVs.
+
+Output (in --out dir):
+  ticks.csv  epoch_ms,bid,ask,bid_vol,ask_vol   (broker server time)
+  bars.csv   epoch_sec,open,high,low,close,tick_volume,spread_points
+  meta.json  counts, range, sha256 of ticks.csv
+
+Timestamps are converted from UTC to broker server time
+(UTC+2, UTC+3 during US daylight saving) so D1/H4 boundaries and
+session filters match a typical MT5 broker clock.
+
+Stdlib only. Runs in CI; do not commit the CSVs.
+"""
+import argparse
+import concurrent.futures
+import datetime as dt
+import hashlib
+import json
+import lzma
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+BASE = "https://datafeed.dukascopy.com/datafeed"
+REC = struct.Struct(">iiiff")  # ms offset, ask raw, bid raw, ask vol, bid vol
+
+
+def divisor(symbol: str) -> float:
+    if symbol.endswith("JPY"):
+        return 1_000.0
+    if symbol in ("XAUUSD", "XAGUSD"):
+        return 1_000.0
+    return 100_000.0
+
+
+def digits_for(symbol: str) -> int:
+    return 3 if divisor(symbol) == 1_000.0 else 5
+
+
+def us_dst(year: int) -> tuple[dt.datetime, dt.datetime]:
+    """US DST: second Sunday of March 07:00 UTC to first Sunday of Nov 06:00 UTC."""
+    def nth_sunday(month: int, n: int) -> dt.date:
+        d = dt.date(year, month, 1)
+        offset = (6 - d.weekday()) % 7  # days to first Sunday
+        return d + dt.timedelta(days=offset + 7 * (n - 1))
+
+    start = dt.datetime.combine(nth_sunday(3, 2), dt.time(7), tzinfo=dt.timezone.utc)
+    end = dt.datetime.combine(nth_sunday(11, 1), dt.time(6), tzinfo=dt.timezone.utc)
+    return start, end
+
+
+def server_offset_hours(utc: dt.datetime) -> int:
+    start, end = us_dst(utc.year)
+    return 3 if start <= utc < end else 2
+
+
+def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, float, float]]:
+    url = (f"{BASE}/{symbol}/{hour.year:04d}/{hour.month - 1:02d}/"
+           f"{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
+    last_err = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return []  # weekend / holiday hour
+            last_err = e
+        except Exception as e:  # noqa: BLE001 - retry any transient failure
+            last_err = e
+        time.sleep(2 * (attempt + 1))
+    else:
+        raise RuntimeError(f"failed {url}: {last_err}")
+    if not raw:
+        return []
+    data = lzma.decompress(raw)
+    div = divisor(symbol)
+    out = []
+    base_ms = int(hour.timestamp() * 1000)
+    for off in range(0, len(data) - REC.size + 1, REC.size):
+        ms, ask_raw, bid_raw, ask_vol, bid_vol = REC.unpack_from(data, off)
+        out.append((base_ms + ms, bid_raw / div, ask_raw / div, bid_vol, ask_vol))
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--symbol", default="EURUSD")
+    ap.add_argument("--start", required=True, help="YYYY-MM-DD (UTC, inclusive)")
+    ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
+    ap.add_argument("--out", default="data")
+    ap.add_argument("--workers", type=int, default=8)
+    args = ap.parse_args()
+
+    start = dt.datetime.fromisoformat(args.start).replace(tzinfo=dt.timezone.utc)
+    end = dt.datetime.fromisoformat(args.end).replace(tzinfo=dt.timezone.utc)
+    hours = []
+    h = start
+    while h < end:
+        hours.append(h)
+        h += dt.timedelta(hours=1)
+
+    ticks: list[tuple[int, float, float, float, float]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        for chunk in pool.map(lambda hh: fetch_hour(args.symbol, hh), hours):
+            ticks.extend(chunk)
+    ticks.sort(key=lambda t: t[0])
+    if not ticks:
+        print("ERROR: no ticks downloaded", file=sys.stderr)
+        return 1
+
+    # Convert to broker server time; drop crossed/zero quotes.
+    converted = []
+    for epoch_ms, bid, ask, bid_vol, ask_vol in ticks:
+        if bid <= 0 or ask <= 0 or ask < bid:
+            continue
+        utc = dt.datetime.fromtimestamp(epoch_ms / 1000, tz=dt.timezone.utc)
+        server_ms = epoch_ms + server_offset_hours(utc) * 3600_000
+        converted.append((server_ms, bid, ask, bid_vol, ask_vol))
+    converted.sort(key=lambda t: t[0])
+
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dig = digits_for(args.symbol)
+    point = 10 ** -dig
+
+    ticks_path = out_dir / "ticks.csv"
+    with ticks_path.open("w", newline="") as f:
+        for epoch_ms, bid, ask, bid_vol, ask_vol in converted:
+            f.write(f"{epoch_ms},{bid:.{dig}f},{ask:.{dig}f},{bid_vol:.4f},{ask_vol:.4f}\n")
+
+    # M1 bid bars consistent with the tick stream (tester validates ticks
+    # against M1 OHLC; inconsistent bars cause fallback to generated ticks).
+    bars: dict[int, list] = {}
+    for epoch_ms, bid, ask, _bv, _av in converted:
+        minute = (epoch_ms // 60_000) * 60
+        spread_points = round((ask - bid) / point)
+        bar = bars.get(minute)
+        if bar is None:
+            bars[minute] = [bid, bid, bid, bid, 1, spread_points]
+        else:
+            bar[1] = max(bar[1], bid)
+            bar[2] = min(bar[2], bid)
+            bar[3] = bid
+            bar[4] += 1
+            bar[5] = spread_points
+    bars_path = out_dir / "bars.csv"
+    with bars_path.open("w", newline="") as f:
+        for minute in sorted(bars):
+            o, hi, lo, c, vol, spread = bars[minute]
+            f.write(f"{minute},{o:.{dig}f},{hi:.{dig}f},{lo:.{dig}f},{c:.{dig}f},{vol},{spread}\n")
+
+    meta = {
+        "symbol": args.symbol,
+        "digits": dig,
+        "ticks": len(converted),
+        "bars_m1": len(bars),
+        "first_server_ms": converted[0][0],
+        "last_server_ms": converted[-1][0],
+        "ticks_sha256": hashlib.sha256(ticks_path.read_bytes()).hexdigest(),
+    }
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    print(json.dumps(meta))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

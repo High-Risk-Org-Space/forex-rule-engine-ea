@@ -54,6 +54,7 @@ input int    InpSessionStartHour      = 8;     // server time
 input int    InpSessionEndHour        = 23;    // server time, exclusive
 input long   InpMagic                 = 20261220;
 input bool   InpEnableLiveTrading     = false;
+input string InpConditionsFile        = "";  // e.g. conditions.txt in MQL5/Files (or Common/Files); overrides condition inputs
 
 struct Condition
   {
@@ -674,13 +675,51 @@ bool InSession()
    return dt.hour >= InpSessionStartHour || dt.hour < InpSessionEndHour;
   }
 
+// Load condition overrides from file (secret-injected in CI, local file
+// live). Format: TREND_LONG=... etc. Values are never printed.
+bool LoadConditionsFile(string &trendLong, string &trendShort,
+                        string &entryLong, string &entryShort)
+  {
+   int h = FileOpen(InpConditionsFile, FILE_READ | FILE_TXT | FILE_ANSI);
+   if(h == INVALID_HANDLE)
+      h = FileOpen(InpConditionsFile, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE)
+     {
+      Print("Conditions file not found; refusing to start.");
+      return false;
+     }
+   while(!FileIsEnding(h))
+     {
+      string line = FileReadString(h);
+      StringTrimLeft(line);
+      StringTrimRight(line);
+      int eq = StringFind(line, "=");
+      if(eq <= 0)
+         continue;
+      string key = StringSubstr(line, 0, eq);
+      string value = StringSubstr(line, eq + 1);
+      if(key == "TREND_LONG")       trendLong = value;
+      else if(key == "TREND_SHORT") trendShort = value;
+      else if(key == "ENTRY_LONG")  entryLong = value;
+      else if(key == "ENTRY_SHORT") entryShort = value;
+     }
+   FileClose(h);
+   return StringLen(trendLong) > 0 && StringLen(trendShort) > 0 &&
+          StringLen(entryLong) > 0 && StringLen(entryShort) > 0;
+  }
+
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(!ParseGroup(InpTrendLong, g_trendLong) ||
-      !ParseGroup(InpTrendShort, g_trendShort) ||
-      !ParseGroup(InpEntryLong, g_entryLong) ||
-      !ParseGroup(InpEntryShort, g_entryShort))
+   string trendLong = InpTrendLong, trendShort = InpTrendShort;
+   string entryLong = InpEntryLong, entryShort = InpEntryShort;
+   if(StringLen(InpConditionsFile) > 0 &&
+      !LoadConditionsFile(trendLong, trendShort, entryLong, entryShort))
+      return INIT_PARAMETERS_INCORRECT;
+   if(!ParseGroup(trendLong, g_trendLong) ||
+      !ParseGroup(trendShort, g_trendShort) ||
+      !ParseGroup(entryLong, g_entryLong) ||
+      !ParseGroup(entryShort, g_entryShort))
      {
       Print("Invalid condition set; refusing to start.");
       return INIT_PARAMETERS_INCORRECT;

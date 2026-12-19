@@ -1,0 +1,218 @@
+name: mt5-backtest
+
+# Manual only. Secret-condition runs must never trigger from forks/PRs:
+# workflow_dispatch requires write access, and fork PRs get no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "Dukascopy symbol"
+        default: "EURUSD"
+        required: true
+      start:
+        description: "Tester start YYYY-MM-DD (30d warmup fetched before)"
+        default: "2024-01-08"
+        required: true
+      end:
+        description: "Tester end YYYY-MM-DD"
+        default: "2024-02-08"
+        required: true
+      deposit:
+        description: "Deposit"
+        default: "10000"
+        required: true
+      leverage:
+        description: "Tester leverage"
+        default: "40"
+        required: true
+      use_secret_conditions:
+        description: "Use EA_* secrets instead of dummy conditions"
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mt5-backtest
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      USE_SECRET_CONDITIONS: ${{ inputs.use_secret_conditions }}
+      EA_TREND_LONG: ${{ secrets.EA_TREND_LONG }}
+      EA_TREND_SHORT: ${{ secrets.EA_TREND_SHORT }}
+      EA_ENTRY_LONG: ${{ secrets.EA_ENTRY_LONG }}
+      EA_ENTRY_SHORT: ${{ secrets.EA_ENTRY_SHORT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Dukascopy ticks (with warmup)
+        shell: pwsh
+        run: |
+          $start = [datetime]::Parse("${{ inputs.start }}").AddDays(-30).ToString("yyyy-MM-dd")
+          python tools/fetch_dukascopy.py --symbol "${{ inputs.symbol }}" `
+            --start $start --end "${{ inputs.end }}" --out data
+
+      - name: Download and verify MT5 installer
+        shell: pwsh
+        run: |
+          $url = "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\mt5setup.exe"
+          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\mt5setup.exe"
+          if ($sig.Status -ne "Valid") { throw "Installer signature not valid: $($sig.Status)" }
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+
+      - name: Install MT5 (portable layout)
+        shell: pwsh
+        run: |
+          Start-Process "$env:RUNNER_TEMP\mt5setup.exe" `
+            -ArgumentList '/auto','/path:"C:\MT5"' -Wait
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "C:\MT5\MetaEditor64.exe")) {
+            if ((Get-Date) -gt $deadline) { throw "MetaEditor64.exe not installed in time" }
+            Start-Sleep -Seconds 5
+          }
+          $p = Start-Process "C:\MT5\terminal64.exe" -ArgumentList '/portable' -PassThru
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "C:\MT5\MQL5\Include\Trade\Trade.mqh")) {
+            if ((Get-Date) -gt $deadline) { throw "Standard library not unpacked in time" }
+            Start-Sleep -Seconds 5
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: Compile EAs and import script
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "C:\MT5\MQL5\Scripts" | Out-Null
+          foreach ($item in @(@("Experts","SleeveEA"), @("Scripts","ImportDukascopy"))) {
+            $dir, $name = $item
+            Copy-Item "MQL5\$dir\$name.mq5" "C:\MT5\MQL5\$dir\$name.mq5" -Force
+            $log = "C:\MT5\compile-$name.log"
+            if (Test-Path $log) { Remove-Item $log -Force }
+            & "C:\MT5\MetaEditor64.exe" /portable `
+              /compile:"C:\MT5\MQL5\$dir\$name.mq5" /log:"$log"
+            $deadline = (Get-Date).AddMinutes(3)
+            while (-not (Test-Path $log)) {
+              if ((Get-Date) -gt $deadline) { throw "Compile log not written for $name" }
+              Start-Sleep -Seconds 3
+            }
+            Start-Sleep -Seconds 3
+            $text = Get-Content $log -Encoding Unicode -Raw
+            Write-Host $text
+            if ($text -notmatch "Result:\s*0 errors") { throw "Compilation failed for $name" }
+          }
+
+      - name: Import ticks as custom symbol
+        shell: pwsh
+        run: |
+          $meta = Get-Content data\meta.json -Raw | ConvertFrom-Json
+          $symbol = "${{ inputs.symbol }}"
+          $custom = "${symbol}_DUKA"
+          $files = "C:\MT5\MQL5\Files"
+          New-Item -ItemType Directory -Force $files | Out-Null
+          Copy-Item data\ticks.csv "$files\ticks.csv" -Force
+          Copy-Item data\bars.csv "$files\bars.csv" -Force
+          @"
+          SYMBOL=$custom
+          BASE=$($symbol.Substring(0,3))
+          PROFIT=$($symbol.Substring(3,3))
+          DIGITS=$($meta.digits)
+          TICKS=ticks.csv
+          BARS=bars.csv
+          SWAP_LONG=-5.0
+          SWAP_SHORT=1.0
+          "@ | Set-Content "$files\import.cfg" -Encoding ASCII
+          @"
+          [StartUp]
+          Script=ImportDukascopy
+          Symbol=EURUSD
+          Period=H1
+          ShutdownTerminal=Yes
+          "@ | Set-Content "C:\MT5\import.ini" -Encoding ASCII
+          $p = Start-Process "C:\MT5\terminal64.exe" `
+            -ArgumentList '/portable','/config:C:\MT5\import.ini' -PassThru
+          if (-not $p.WaitForExit(600000)) {
+            Stop-Process -Id $p.Id -Force
+            throw "Import timed out"
+          }
+          if (-not (Test-Path "$files\import.done")) { throw "import.done missing" }
+          Get-Content "$files\import.done"
+          $done = Get-Content "$files\import.done" -Raw
+          if ($done -match "ticks=-1" -or $done -match "bars=-1") { throw "Import failed" }
+
+      - name: Prepare conditions (secret or dummy, never printed)
+        shell: pwsh
+        run: |
+          python tools/make_conditions_file.py "C:\MT5\MQL5\Files\conditions.txt"
+          $common = "$env:APPDATA\MetaQuotes\Terminal\Common\Files"
+          New-Item -ItemType Directory -Force $common | Out-Null
+          Copy-Item "C:\MT5\MQL5\Files\conditions.txt" "$common\conditions.txt" -Force
+
+      - name: Run Strategy Tester (real ticks)
+        shell: pwsh
+        run: |
+          $custom = "${{ inputs.symbol }}_DUKA"
+          $from = ([datetime]::Parse("${{ inputs.start }}")).ToString("yyyy.MM.dd")
+          $to = ([datetime]::Parse("${{ inputs.end }}")).ToString("yyyy.MM.dd")
+          @"
+          [Tester]
+          Expert=SleeveEA
+          Symbol=$custom
+          Period=M15
+          Model=4
+          Optimization=0
+          FromDate=$from
+          ToDate=$to
+          ForwardMode=0
+          Deposit=${{ inputs.deposit }}
+          Currency=USD
+          Leverage=${{ inputs.leverage }}
+          ExecutionMode=0
+          Visual=0
+          Report=C:\MT5\report
+          ReplaceReport=1
+          ShutdownTerminal=1
+          UseLocal=1
+          UseRemote=0
+          UseCloud=0
+          [TesterInputs]
+          InpConditionsFile=conditions.txt||conditions.txt||0||conditions.txt||N
+          InpEnableLiveTrading=false||false||0||true||N
+          "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
+          $p = Start-Process "C:\MT5\terminal64.exe" `
+            -ArgumentList '/portable','/config:C:\MT5\tester.ini' -PassThru
+          if (-not $p.WaitForExit(1800000)) {
+            Stop-Process -Id $p.Id -Force
+            throw "Tester timed out"
+          }
+          Get-ChildItem "C:\MT5\report*" -ErrorAction SilentlyContinue |
+            Select-Object Name, Length
+
+      - name: Aggregate results only (no trade list, no artifacts)
+        shell: pwsh
+        run: |
+          $report = Get-ChildItem "C:\MT5\report*.htm","C:\MT5\report*.xml" `
+            -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $report) {
+            Write-Host "No report file; tester journal tail:"
+            Get-ChildItem "C:\MT5\Tester\logs\*.log" -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+              ForEach-Object { Get-Content $_.FullName -Tail 40 -Encoding Unicode }
+            throw "Tester report missing"
+          }
+          python tools/parse_report.py $report.FullName
+
+      - name: Scrub runner secrets
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item "C:\MT5\MQL5\Files\conditions.txt" -Force -ErrorAction SilentlyContinue
+          Remove-Item "$env:APPDATA\MetaQuotes\Terminal\Common\Files\conditions.txt" -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\MT5\report*" -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\MT5\tester.ini" -Force -ErrorAction SilentlyContinue
