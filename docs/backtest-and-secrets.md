@@ -7,10 +7,11 @@ from GitHub secrets. Logs show aggregate metrics only.
 
 ## Pipeline
 
-1. `tools/fetch_dukascopy.py` downloads hourly `.bi5` tick files
-   (30 days warmup before tester start), converts UTC to broker server
-   time (UTC+2/+3 US DST), writes `ticks.csv`, consistent M1 `bars.csv`,
-   and `meta.json` with tick count and SHA-256.
+1. `tools/fetch_histdata.py` downloads HistData monthly bid/ask tick
+   zips (warmup + tester period; Dukascopy hourly feed throttles GitHub
+   runner IPs with mass 503s, its fetcher is kept as fallback), converts
+   EST to broker server time, writes `ticks.csv`, M1 `bars.csv`, and
+   `meta.json` with tick count and SHA-256.
 2. MT5 is installed from the signature-verified MetaQuotes installer,
    portable layout, EAs and import script compiled with MetaEditor.
 3. `MQL5/Scripts/ImportDukascopy.mq5` creates `<SYMBOL>_DUKA` as a custom
@@ -45,6 +46,20 @@ conditions, hashes, reports, trade lists, and `.set` files are never
 uploaded or cached; the scrub step deletes conditions/report/ini even on
 failure. Aggregate metrics in public logs still reveal performance —
 treat that as accepted exposure, or run secret tests in a private fork.
+
+## Demo account requirement (verified 2026-12-19)
+
+The tester refuses to start without a specified account
+("tester not started because the account is not specified"), even for
+custom symbols. Set three more repo secrets from any MT5 demo account
+(e.g. MetaQuotes-Demo, created in the terminal via File → Open an
+Account): `MT5_DEMO_LOGIN`, `MT5_DEMO_PASSWORD`, `MT5_DEMO_SERVER`.
+The workflow writes them into the runner-only tester.ini and deletes
+it afterwards; they are never printed or uploaded.
+
+Verified end-to-end except tester execution: HistData fetch
+(EURUSD 2024-01-08..15: 485,362 ticks, 60,335 M1 bars), compile,
+custom-symbol import (bars=60335, ticks=485362, no diag errors).
 
 ## Known limitations
 
