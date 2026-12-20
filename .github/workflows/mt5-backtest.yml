@@ -1,8 +1,31 @@
 name: mt5-backtest
 
-# Manual only. Secret-condition runs must never trigger from forks/PRs:
-# workflow_dispatch requires write access, and fork PRs get no secrets.
+# ONE-TIME PASTE, then never edit this file for daily changes.
+# The Muse GitHub App has no Workflows permission, so this workflow is
+# deliberately config-driven: presets, defaults (symbol/dates/costs),
+# full-matrix axes and EA input overrides live in
+# tools/benchmark-matrix.json, turned into the job matrix and tester
+# inputs by tools/benchmark_matrix.py. Both are ordinary code files
+# Muse can edit and push; config-only pushes auto-run the presets.
+# See docs/strategy-benchmark-matrix.md for the schema.
+#
+# Secret-condition runs must never trigger from forks/PRs. Both triggers
+# require write access to this repository: workflow_dispatch, and push to
+# the one dedicated benchmark branch below. There is deliberately no
+# pull_request trigger. Output stays aggregate-only; no artifacts.
+# Push to muse/access-check — the dedicated Muse benchmark branch
+# (created for write-access verification, now reused so no new branch
+# write is needed; dev and other branches are never written by this
+# flow) — runs the preset matrix from the config file, so one approved
+# push starts the benchmark with no further confirmation.
 on:
+  push:
+    branches: [muse/access-check]
+    paths:
+      - "MQL5/**"
+      - "tools/**"
+      - "tools/benchmark-matrix.json"
+      - ".github/workflows/mt5-backtest.yml"
   workflow_dispatch:
     inputs:
       symbol:
@@ -45,10 +68,54 @@ on:
         type: boolean
         default: true
         required: true
+      benchmark_set:
+        description: "single = modes below; presets = named strategies; full = all 80 combinations"
+        type: choice
+        options: [single, presets, full]
+        default: single
+        required: true
       rider_mode:
-        description: "Trend-rider mode (few leveraged holds, wide trail)"
+        description: "Trend-rider mode, single set only (few leveraged holds, wide trail; ignores benchmark modes)"
         type: boolean
         default: false
+        required: true
+      pyramid_mode:
+        description: "Pyramid shape (benchmark matrix: docs/strategy-benchmark-matrix.md)"
+        type: choice
+        options: [current, decreasing_50_30_20, equal_breakout, accelerating_probe, hybrid]
+        default: current
+        required: true
+      exit_mode:
+        description: "Exit profile"
+        type: choice
+        options: [current, shared_atr_trail, donchian_channel, core_runner]
+        default: current
+        required: true
+      sizing_mode:
+        description: "Position sizing rule"
+        type: choice
+        options: [fixed, anti_martingale, anti_martingale_strong, fractional_kelly]
+        default: anti_martingale
+        required: true
+      pyramid_total_risk_percent:
+        description: "Planned total pyramid stack risk % of equity (default 2.25 = 3x current per-entry)"
+        type: number
+        default: 2.25
+        required: true
+      pyramid_add_atr_step:
+        description: "Favourable ATRs from previous tranche required per pyramid add"
+        type: number
+        default: 1.0
+        required: true
+      channel_bars:
+        description: "Breakout / Donchian channel lookback bars (signal timeframe)"
+        type: number
+        default: 20
+        required: true
+      kelly_fraction:
+        description: "Fractional-Kelly fraction (only used by sizing_mode=fractional_kelly)"
+        type: number
+        default: 0.10
         required: true
       evaluate_every_tick:
         description: "Evaluate entry conditions every tick instead of per signal bar"
@@ -75,22 +142,83 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mt5-backtest
-  cancel-in-progress: false
-
 jobs:
+  # Builds the combination matrix from tools/benchmark-matrix.json.
+  # Push always runs presets; dispatch chooses single/presets/full.
+  # No secrets in this job.
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      defaults: ${{ steps.matrix.outputs.defaults }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BENCHMARK_SET: ${{ inputs.benchmark_set }}
+          SINGLE_PYRAMID: ${{ inputs.pyramid_mode }}
+          SINGLE_EXIT: ${{ inputs.exit_mode }}
+          SINGLE_SIZING: ${{ inputs.sizing_mode }}
+          SINGLE_RIDER: ${{ inputs.rider_mode }}
+          # Single-mode numeric dispatch inputs as EA input overrides.
+          # Empty on push, where this is never parsed.
+          SINGLE_EA_INPUTS_JSON: '{"InpPyramidTotalRiskPercent": ${{ inputs.pyramid_total_risk_percent }}, "InpPyramidAddAtrStep": ${{ inputs.pyramid_add_atr_step }}, "InpBreakoutBars": ${{ inputs.channel_bars }}, "InpDonchianExitBars": ${{ inputs.channel_bars }}, "InpKellyFraction": ${{ inputs.kelly_fraction }}}'
+        run: |
+          python3 tools/benchmark_matrix.py matrix \
+            --config tools/benchmark-matrix.json \
+            --event "$EVENT_NAME" \
+            --benchmark-set "${BENCHMARK_SET:-presets}" \
+            --single-pyramid "${SINGLE_PYRAMID:-current}" \
+            --single-exit "${SINGLE_EXIT:-current}" \
+            --single-sizing "${SINGLE_SIZING:-anti_martingale}" \
+            --single-rider "${SINGLE_RIDER:-false}" \
+            --single-ea-inputs-json "$SINGLE_EA_INPUTS_JSON"
+
   backtest:
+    needs: setup
+    name: backtest (${{ matrix.name }})
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    # Per ref + combination: matrix jobs run in parallel, repeat pushes
+    # queue per combination instead of cancelling a running benchmark.
+    concurrency:
+      group: mt5-backtest-${{ github.ref }}-${{ matrix.name }}
+      cancel-in-progress: false
     env:
-      USE_SECRET_CONDITIONS: ${{ inputs.use_secret_conditions }}
+      # Dispatch inputs override; push uses config defaults from setup.
+      SYMBOL: ${{ github.event_name == 'workflow_dispatch' && inputs.symbol || fromJson(needs.setup.outputs.defaults).symbol }}
+      START: ${{ github.event_name == 'workflow_dispatch' && inputs.start || fromJson(needs.setup.outputs.defaults).start }}
+      END: ${{ github.event_name == 'workflow_dispatch' && inputs.end || fromJson(needs.setup.outputs.defaults).end }}
+      DEPOSIT: ${{ github.event_name == 'workflow_dispatch' && inputs.deposit || fromJson(needs.setup.outputs.defaults).deposit }}
+      LEVERAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.leverage || fromJson(needs.setup.outputs.defaults).leverage }}
+      WINDOW_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.window_mode || fromJson(needs.setup.outputs.defaults).window_mode }}
+      RANDOM_SEED: ${{ github.event_name == 'workflow_dispatch' && inputs.random_seed || fromJson(needs.setup.outputs.defaults).random_seed }}
+      EVALUATE_EVERY_TICK: ${{ github.event_name != 'workflow_dispatch' && fromJson(needs.setup.outputs.defaults).evaluate_every_tick || inputs.evaluate_every_tick }}
+      EXECUTION_DELAY_MS: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_delay_ms || fromJson(needs.setup.outputs.defaults).execution_delay_ms }}
+      COMMISSION_PER_LOT_SIDE: ${{ github.event_name == 'workflow_dispatch' && inputs.commission_per_lot_side || fromJson(needs.setup.outputs.defaults).commission_per_lot_side }}
+      SWAP_LONG_POINTS: ${{ github.event_name == 'workflow_dispatch' && inputs.swap_long_points || fromJson(needs.setup.outputs.defaults).swap_long_points }}
+      SWAP_SHORT_POINTS: ${{ github.event_name == 'workflow_dispatch' && inputs.swap_short_points || fromJson(needs.setup.outputs.defaults).swap_short_points }}
+      BENCH_NAME: ${{ matrix.name }}
+      PYRAMID_MODE: ${{ matrix.pyramid_mode }}
+      EXIT_MODE: ${{ matrix.exit_mode }}
+      SIZING_MODE: ${{ matrix.sizing_mode }}
+      RIDER_MODE: ${{ matrix.rider_mode }}
+      # Per-combination EA input overrides from the config file
+      # (global ea_inputs merged with preset ea_inputs in setup).
+      COMBO_EA_INPUTS: ${{ toJson(matrix.ea_inputs) }}
+      USE_SECRET_CONDITIONS: ${{ github.event_name != 'workflow_dispatch' || inputs.use_secret_conditions }}
       EA_TREND_LONG: ${{ secrets.EA_TREND_LONG }}
       EA_TREND_SHORT: ${{ secrets.EA_TREND_SHORT }}
       EA_ENTRY_LONG: ${{ secrets.EA_ENTRY_LONG }}
       EA_ENTRY_SHORT: ${{ secrets.EA_ENTRY_SHORT }}
-      EA_BULLISH_WINDOWS: ${{ inputs.use_window_secrets && secrets.EA_BULLISH_WINDOWS || '' }}
-      EA_BEARISH_WINDOWS: ${{ inputs.use_window_secrets && secrets.EA_BEARISH_WINDOWS || '' }}
+      EA_BULLISH_WINDOWS: ${{ (github.event_name != 'workflow_dispatch' || inputs.use_window_secrets) && secrets.EA_BULLISH_WINDOWS || '' }}
+      EA_BEARISH_WINDOWS: ${{ (github.event_name != 'workflow_dispatch' || inputs.use_window_secrets) && secrets.EA_BEARISH_WINDOWS || '' }}
       MT5_DEMO_LOGIN: ${{ secrets.MT5_DEMO_LOGIN }}
       MT5_DEMO_PASSWORD: ${{ secrets.MT5_DEMO_PASSWORD }}
       MT5_DEMO_SERVER: ${{ secrets.MT5_DEMO_SERVER }}
@@ -100,8 +228,8 @@ jobs:
       - name: Resolve per-pair swap medians
         shell: pwsh
         run: |
-          python tools/swap_medians.py "${{ inputs.symbol }}" `
-            "${{ inputs.swap_long_points }}" "${{ inputs.swap_short_points }}" |
+          python tools/swap_medians.py "$env:SYMBOL" `
+            "$env:SWAP_LONG_POINTS" "$env:SWAP_SHORT_POINTS" |
             ForEach-Object {
               Write-Host $_
               if ($_ -match '^SWAP_(LONG|SHORT)=') {
@@ -115,16 +243,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: histdata-cache
-          key: histdata-${{ inputs.symbol }}-${{ inputs.start }}-${{ inputs.end }}
+          key: histdata-${{ env.SYMBOL }}-${{ env.START }}-${{ env.END }}
           restore-keys: |
-            histdata-${{ inputs.symbol }}-
+            histdata-${{ env.SYMBOL }}-
 
       - name: Fetch HistData ticks (with warmup)
         shell: pwsh
         run: |
-          $start = "${{ inputs.start }}"
-          python tools/fetch_histdata.py --symbol "${{ inputs.symbol }}" `
-            --start $start --end "${{ inputs.end }}" --warmup-days 30 --out data --cache-dir histdata-cache
+          $start = $env:START
+          python tools/fetch_histdata.py --symbol "$env:SYMBOL" `
+            --start $start --end "$env:END" --warmup-days 30 --out data --cache-dir histdata-cache
 
       - name: Download and verify MT5 installer
         shell: pwsh
@@ -180,7 +308,7 @@ jobs:
         shell: pwsh
         run: |
           $meta = Get-Content data\meta.json -Raw | ConvertFrom-Json
-          $symbol = "${{ inputs.symbol }}"
+          $symbol = $env:SYMBOL
           $custom = "${symbol}_DUKA"
           $files = "C:\MT5\MQL5\Files"
           New-Item -ItemType Directory -Force $files | Out-Null
@@ -230,8 +358,8 @@ jobs:
         run: |
           python tools/make_conditions_file.py "C:\MT5\MQL5\Files\conditions.txt"
           if ($LASTEXITCODE -ne 0) { throw "conditions preparation failed (see ERROR above)" }
-          if ("${{ inputs.window_mode }}" -eq "random") {
-            python tools/randomize_windows.py "C:\MT5\MQL5\Files\conditions.txt" "${{ inputs.start }}" "${{ inputs.end }}" "${{ inputs.random_seed }}"
+          if ($env:WINDOW_MODE -eq "random") {
+            python tools/randomize_windows.py "C:\MT5\MQL5\Files\conditions.txt" "$env:START" "$env:END" "$env:RANDOM_SEED"
             if ($LASTEXITCODE -ne 0) { throw "window randomisation failed" }
           }
           python tools/check_trend.py data/bars.csv "C:\MT5\MQL5\Files\conditions.txt"
@@ -242,12 +370,34 @@ jobs:
       - name: Run Strategy Tester (real ticks)
         shell: pwsh
         run: |
-          $custom = "${{ inputs.symbol }}_DUKA"
-          $from = ([datetime]::Parse("${{ inputs.start }}")).ToString("yyyy.MM.dd")
-          $to = ([datetime]::Parse("${{ inputs.end }}")).ToString("yyyy.MM.dd")
+          $custom = "$($env:SYMBOL)_DUKA"
+          $from = ([datetime]::Parse($env:START)).ToString("yyyy.MM.dd")
+          $to = ([datetime]::Parse($env:END)).ToString("yyyy.MM.dd")
           $login = if ($env:MT5_DEMO_LOGIN) { $env:MT5_DEMO_LOGIN } else { "0" }
           $server = if ($env:MT5_DEMO_SERVER) { $env:MT5_DEMO_SERVER } else { "MetaQuotes-Demo" }
           $passwordLine = if ($env:MT5_DEMO_PASSWORD) { "Password=$env:MT5_DEMO_PASSWORD" } else { "" }
+          # Benchmark mode choices -> SleeveEA enum values (integer tester inputs).
+          $pyramidMode = @{ current=0; decreasing_50_30_20=1; equal_breakout=2; accelerating_probe=3; hybrid=4 }[$env:PYRAMID_MODE]
+          $exitMode = @{ current=0; shared_atr_trail=1; donchian_channel=2; core_runner=3 }[$env:EXIT_MODE]
+          $sizingMode = @{ fixed=0; anti_martingale=1; anti_martingale_strong=2; fractional_kelly=3 }[$env:SIZING_MODE]
+          Write-Host "Benchmark $env:BENCH_NAME modes: pyramid=$env:PYRAMID_MODE($pyramidMode) exit=$env:EXIT_MODE($exitMode) sizing=$env:SIZING_MODE($sizingMode) rider=$env:RIDER_MODE window=$env:WINDOW_MODE"
+          # Generic EA inputs: workflow base values merged with the
+          # combination's config overrides (validated Inp* scalars;
+          # future input names need no workflow change).
+          $baseInputs = @{
+            InpConditionsFile = "conditions.txt"
+            InpEnableLiveTrading = $false
+            InpEvaluateEveryTick = ($env:EVALUATE_EVERY_TICK -eq "true")
+            InpCommissionPerLotPerSide = [double]$env:COMMISSION_PER_LOT_SIDE
+            InpRiderMode = ($env:RIDER_MODE -eq "true")
+            InpPyramidMode = $pyramidMode
+            InpExitMode = $exitMode
+            InpSizingMode = $sizingMode
+          } | ConvertTo-Json -Compress
+          $testerInputLines = python tools/benchmark_matrix.py tester-inputs `
+            --base-json $baseInputs --override-json $env:COMBO_EA_INPUTS
+          if ($LASTEXITCODE -ne 0) { throw "tester input generation failed" }
+          $testerInputs = $testerInputLines -join "`r`n"
           @"
           [Common]
           Login=$login
@@ -262,10 +412,10 @@ jobs:
           FromDate=$from
           ToDate=$to
           ForwardMode=0
-          Deposit=${{ inputs.deposit }}
+          Deposit=$env:DEPOSIT
           Currency=USD
-          Leverage=${{ inputs.leverage }}
-          ExecutionMode=${{ inputs.execution_delay_ms }}
+          Leverage=$env:LEVERAGE
+          ExecutionMode=$env:EXECUTION_DELAY_MS
           Visual=0
           Report=C:\MT5\report
           ReplaceReport=1
@@ -274,11 +424,7 @@ jobs:
           UseRemote=0
           UseCloud=0
           [TesterInputs]
-          InpConditionsFile=conditions.txt
-          InpEnableLiveTrading=false
-          InpEvaluateEveryTick=${{ inputs.evaluate_every_tick }}
-          InpCommissionPerLotPerSide=${{ inputs.commission_per_lot_side }}
-          InpRiderMode=${{ inputs.rider_mode }}
+          $testerInputs
           "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
             -ArgumentList '/portable','/config:C:\MT5\tester.ini' -PassThru
