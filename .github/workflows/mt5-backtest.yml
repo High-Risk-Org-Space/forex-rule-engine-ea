@@ -33,13 +33,13 @@ on:
         default: "AUDUSD"
         required: true
       start:
-        description: "Tester start YYYY-MM-DD (30d warmup fetched before)"
-        default: "2024-01-08"
-        required: true
+        description: "Tester start YYYY-MM-DD, blank = config default (30d warmup fetched before)"
+        default: ""
+        required: false
       end:
-        description: "Tester end YYYY-MM-DD"
-        default: "2024-02-08"
-        required: true
+        description: "Tester end YYYY-MM-DD, blank = config default"
+        default: ""
+        required: false
       deposit:
         description: "Deposit"
         default: "10000"
@@ -180,7 +180,7 @@ jobs:
     needs: setup
     name: backtest (${{ matrix.name }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -191,7 +191,8 @@ jobs:
       group: mt5-backtest-${{ github.ref }}-${{ matrix.name }}
       cancel-in-progress: false
     env:
-      # Dispatch inputs override; push uses config defaults from setup.
+      # Dispatch inputs override when non-blank (blank start/end fall
+      # back to config defaults); push uses config defaults from setup.
       SYMBOL: ${{ github.event_name == 'workflow_dispatch' && inputs.symbol || fromJson(needs.setup.outputs.defaults).symbol }}
       START: ${{ github.event_name == 'workflow_dispatch' && inputs.start || fromJson(needs.setup.outputs.defaults).start }}
       END: ${{ github.event_name == 'workflow_dispatch' && inputs.end || fromJson(needs.setup.outputs.defaults).end }}
