@@ -26,8 +26,8 @@
 //--- strategy condition sets (dummy public example)
 input string InpTrendLong   = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1>0;H4:MACD(12,26,9).MAIN@1>0";
 input string InpTrendShort  = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1<0;H4:MACD(12,26,9).MAIN@1<0";
-input string InpEntryLong   = "M15:RSI(14).VALUE@1<35;M15:BOLL(20,2).PCTB@1<15";
-input string InpEntryShort  = "M15:RSI(14).VALUE@1>65;M15:BOLL(20,2).PCTB@1>85";
+input string InpEntryLong   = "M5:EMA(20).CLOSE_MINUS_EMA_PIPS@1>0;M5:RSI(14).VALUE@1>52;M5:RSI(14).VALUE@1<72;M5:BOLL(20,2).PCTB@1>55;M5:BOLL(20,2).PCTB@1<90";
+input string InpEntryShort  = "M5:EMA(20).CLOSE_MINUS_EMA_PIPS@1<0;M5:RSI(14).VALUE@1<48;M5:RSI(14).VALUE@1>28;M5:BOLL(20,2).PCTB@1<45;M5:BOLL(20,2).PCTB@1>10";
 input ENUM_TIMEFRAMES InpSignalTimeframe = PERIOD_M15;
 // false: evaluate trend/entry conditions once per signal bar (closed-bar
 // signals). true: evaluate on every tick — only adds information when
@@ -52,25 +52,25 @@ input double InpRiderTrailPercent     = 2.5;   // trail distance, % of price
 input double InpRiderTrailArmPercent  = 2.0;   // arm trail after this move
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
-input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
+input double InpRiskPerEntryPercent   = 0.50;  // % of sleeve equity per entry
 input double InpEpisodeBudgetPercent  = 7.5;   // max loss per trend episode
 input double InpGivebackPercent       = 3.0;   // peak-to-trough halt inside episode
 input double InpDailyLossHaltPercent  = 4.0;   // stop for the day
 input int    InpMaxAttemptsPerEpisode = 30;
-input int    InpMaxConcurrentTranches = 6;
+input int    InpMaxConcurrentTranches = 4;
 input int    InpMaxEntriesPerDay      = 20;
 input double InpMaxEffectiveLeverage  = 5.0;   // aggregate notional / equity cap
 input double InpMaxMarginUsePercent   = 35.0;  // margin / equity cap
 input double InpMinFreeMarginPercent  = 50.0;  // free margin after order, % of equity
 input int    InpAtrPeriod             = 14;
-input double InpCoreSlAtrMult         = 2.0;
-input double InpCoreTpR               = 3.0;   // core target in R
-input double InpScalpSlAtrMult        = 1.5;
-input double InpScalpTpR              = 1.0;   // scalp target in R
-input double InpTrailAtrMult          = 2.0;
-input int    InpMaxSpreadPoints       = 30;
-input double InpMinTargetCostMultiple = 4.0;   // target >= N x spread distance
-input int    InpEntryCooldownMinutes  = 15;
+input double InpCoreSlAtrMult         = 1.2;
+input double InpCoreTpR               = 2.0;   // core target in R
+input double InpScalpSlAtrMult        = 1.2;
+input double InpScalpTpR              = 2.0;   // scalp target in R
+input double InpTrailAtrMult          = 1.0;
+input int    InpMaxSpreadPoints       = 20;
+input double InpMinTargetCostMultiple = 6.0;   // target >= N x spread distance
+input int    InpEntryCooldownMinutes  = 5;
 input int    InpSessionStartHour      = 8;     // server time
 input int    InpSessionEndHour        = 23;    // server time, exclusive
 input long   InpMagic                 = 20261220;

@@ -48,7 +48,7 @@ on:
       rider_mode:
         description: "Trend-rider mode (few leveraged holds, wide trail)"
         type: boolean
-        default: true
+        default: false
         required: true
       evaluate_every_tick:
         description: "Evaluate entry conditions every tick instead of per signal bar"
