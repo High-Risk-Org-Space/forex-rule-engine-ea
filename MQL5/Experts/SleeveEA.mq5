@@ -26,8 +26,8 @@
 //--- strategy condition sets (dummy public example)
 input string InpTrendLong   = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1>0;H4:MACD(12,26,9).MAIN@1>0";
 input string InpTrendShort  = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1<0;H4:MACD(12,26,9).MAIN@1<0";
-input string InpEntryLong   = "M5:EMA(20).CLOSE_MINUS_EMA_PIPS@1>0;M5:RSI(14).VALUE@1>52;M5:RSI(14).VALUE@1<72;M5:BOLL(20,2).PCTB@1>55;M5:BOLL(20,2).PCTB@1<90";
-input string InpEntryShort  = "M5:EMA(20).CLOSE_MINUS_EMA_PIPS@1<0;M5:RSI(14).VALUE@1<48;M5:RSI(14).VALUE@1>28;M5:BOLL(20,2).PCTB@1<45;M5:BOLL(20,2).PCTB@1>10";
+input string InpEntryLong   = "M15:RSI(14).VALUE@1<35;M15:BOLL(20,2).PCTB@1<15";
+input string InpEntryShort  = "M15:RSI(14).VALUE@1>65;M15:BOLL(20,2).PCTB@1>85";
 input ENUM_TIMEFRAMES InpSignalTimeframe = PERIOD_M15;
 // false: evaluate trend/entry conditions once per signal bar (closed-bar
 // signals). true: evaluate on every tick — only adds information when
@@ -52,25 +52,25 @@ input double InpRiderTrailPercent     = 2.5;   // trail distance, % of price
 input double InpRiderTrailArmPercent  = 2.0;   // arm trail after this move
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
-input double InpRiskPerEntryPercent   = 0.50;  // % of sleeve equity per entry
+input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
 input double InpEpisodeBudgetPercent  = 7.5;   // max loss per trend episode
 input double InpGivebackPercent       = 3.0;   // peak-to-trough halt inside episode
 input double InpDailyLossHaltPercent  = 4.0;   // stop for the day
 input int    InpMaxAttemptsPerEpisode = 30;
-input int    InpMaxConcurrentTranches = 4;
+input int    InpMaxConcurrentTranches = 6;
 input int    InpMaxEntriesPerDay      = 20;
 input double InpMaxEffectiveLeverage  = 5.0;   // aggregate notional / equity cap
 input double InpMaxMarginUsePercent   = 35.0;  // margin / equity cap
 input double InpMinFreeMarginPercent  = 50.0;  // free margin after order, % of equity
 input int    InpAtrPeriod             = 14;
-input double InpCoreSlAtrMult         = 1.2;
-input double InpCoreTpR               = 2.0;   // core target in R
-input double InpScalpSlAtrMult        = 1.2;
-input double InpScalpTpR              = 2.0;   // scalp target in R
-input double InpTrailAtrMult          = 1.0;
-input int    InpMaxSpreadPoints       = 20;
-input double InpMinTargetCostMultiple = 6.0;   // target >= N x spread distance
-input int    InpEntryCooldownMinutes  = 5;
+input double InpCoreSlAtrMult         = 2.0;
+input double InpCoreTpR               = 3.0;   // core target in R
+input double InpScalpSlAtrMult        = 1.5;
+input double InpScalpTpR              = 1.0;   // scalp target in R
+input double InpTrailAtrMult          = 2.0;
+input int    InpMaxSpreadPoints       = 30;
+input double InpMinTargetCostMultiple = 4.0;   // target >= N x spread distance
+input int    InpEntryCooldownMinutes  = 15;
 input int    InpSessionStartHour      = 8;     // server time
 input int    InpSessionEndHour        = 23;    // server time, exclusive
 input long   InpMagic                 = 20261220;
@@ -105,6 +105,12 @@ struct PosMeta
    bool   isCore;
    double riskDist;    // initial SL distance in price terms (1R)
    bool   partialDone;
+   bool   bucketed;
+   int    entryHour;
+   double atrPips;
+   long   spreadPts;
+   double mfeR;
+   double maeR;
   };
 
 enum EpisodeState { STATE_FLAT = 0, STATE_LONG = 1, STATE_SHORT = -1 };
@@ -122,6 +128,11 @@ long         g_statWins = 0, g_statLosses = 0, g_statEpisodes = 0, g_statEpisode
 double       g_statGrossWin = 0.0, g_statGrossLoss = 0.0, g_statSwap = 0.0;
 double       g_statPeakEquity = 0.0, g_statMaxDrawdown = 0.0;
 double       g_riderLastAddPrice = 0.0;
+// Entry diagnostics buckets: net P&L and counts, aggregates only.
+double       g_bHourNet[24];  long g_bHourN[24];
+double       g_bAtrNet[3];    long g_bAtrN[3];
+double       g_bSpreadNet[3]; long g_bSpreadN[3];
+double       g_bMfeSum = 0.0, g_bMaeSum = 0.0; long g_bExcN = 0;
 double       g_riderPeakPrice = 0.0;
 PosMeta      g_meta[];
 CTrade       g_trade;
@@ -388,12 +399,21 @@ void AddMeta(const ulong ticket, const bool isCore, const double riskDist)
    g_meta[idx].isCore = isCore;
    g_meta[idx].riskDist = riskDist;
    g_meta[idx].partialDone = false;
+   g_meta[idx].bucketed = false;
+   MqlDateTime dt; TimeToStruct(TimeCurrent(), dt);
+   g_meta[idx].entryHour = dt.hour;
+   double atr = 0.0;
+   BufferValue(g_atrHandle, 0, 1, atr);
+   g_meta[idx].atrPips = (PipSize() > 0.0) ? atr / PipSize() : 0.0;
+   g_meta[idx].spreadPts = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+   g_meta[idx].mfeR = 0.0;
+   g_meta[idx].maeR = 0.0;
   }
 
 void PruneMeta()
   {
    for(int i = ArraySize(g_meta) - 1; i >= 0; i--)
-      if(!PositionSelectByTicket(g_meta[i].ticket))
+      if(g_meta[i].bucketed && !PositionSelectByTicket(g_meta[i].ticket))
         {
          int last = ArraySize(g_meta) - 1;
          g_meta[i] = g_meta[last];
@@ -755,6 +775,9 @@ void ManagePositions()
       double riskDist = g_meta[mi].riskDist;
       if(riskDist <= 0.0)
          continue;
+      double rNow = profitDist / riskDist;
+      if(rNow > g_meta[mi].mfeR) g_meta[mi].mfeR = rNow;
+      if(rNow < g_meta[mi].maeR) g_meta[mi].maeR = rNow;
 
       // Scalp: bank half at 1R, move stop to breakeven.
       if(!g_meta[mi].isCore && !g_meta[mi].partialDone && profitDist >= riskDist)
@@ -968,6 +991,17 @@ void OnDeinit(const int reason)
    PrintFormat("STATS wins=%I64d losses=%I64d grossWin=%.2f grossLoss=%.2f pf=%.2f swap=%.2f maxDD=%.2f episodes=%I64d episodesWon=%I64d",
                g_statWins, g_statLosses, g_statGrossWin, g_statGrossLoss, pf,
                g_statSwap, g_statMaxDrawdown, g_statEpisodes, g_statEpisodesWon);
+   for(int h = 0; h < 24; h++)
+      if(g_bHourN[h] > 0)
+         PrintFormat("BUCKET hour=%d n=%I64d net=%.2f", h, g_bHourN[h], g_bHourNet[h]);
+   PrintFormat("BUCKET atr low(<8p) n=%I64d net=%.2f mid(8-15p) n=%I64d net=%.2f high(>15p) n=%I64d net=%.2f",
+               g_bAtrN[0], g_bAtrNet[0], g_bAtrN[1], g_bAtrNet[1], g_bAtrN[2], g_bAtrNet[2]);
+   PrintFormat("BUCKET spread tight(<=10) n=%I64d net=%.2f mid(11-20) n=%I64d net=%.2f wide(>20) n=%I64d net=%.2f",
+               g_bSpreadN[0], g_bSpreadNet[0], g_bSpreadN[1], g_bSpreadNet[1],
+               g_bSpreadN[2], g_bSpreadNet[2]);
+   if(g_bExcN > 0)
+      PrintFormat("BUCKET excursion n=%I64d avgMFE=%.2fR avgMAE=%.2fR",
+                  g_bExcN, g_bMfeSum / g_bExcN, g_bMaeSum / g_bExcN);
    ReleaseGroup(g_trendLong);
    ReleaseGroup(g_trendShort);
    ReleaseGroup(g_entryLong);
@@ -998,6 +1032,24 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
    g_statSwap += HistoryDealGetDouble(trans.deal, DEAL_SWAP);
    if(net > 0.0)      { g_statWins++;   g_statGrossWin += net; }
    else if(net < 0.0) { g_statLosses++; g_statGrossLoss += net; }
+   ulong posId = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+   int mi = MetaIndex(posId);
+   if(mi >= 0)
+     {
+      int h = g_meta[mi].entryHour;
+      if(h >= 0 && h < 24) { g_bHourNet[h] += net; g_bHourN[h]++; }
+      int ab = (g_meta[mi].atrPips < 8.0) ? 0 : (g_meta[mi].atrPips <= 15.0) ? 1 : 2;
+      g_bAtrNet[ab] += net; g_bAtrN[ab]++;
+      int sb = (g_meta[mi].spreadPts <= 10) ? 0 : (g_meta[mi].spreadPts <= 20) ? 1 : 2;
+      g_bSpreadNet[sb] += net; g_bSpreadN[sb]++;
+      if(!PositionSelectByTicket(posId))
+        {
+         g_bMfeSum += g_meta[mi].mfeR;
+         g_bMaeSum += g_meta[mi].maeR;
+         g_bExcN++;
+         g_meta[mi].bucketed = true;
+        }
+     }
    if(net > 0.0)      { g_winStreak++;  g_lossStreak = 0; }
    else if(net < 0.0) { g_lossStreak++; g_winStreak = 0; }
   }
