@@ -55,6 +55,16 @@ input int    InpSessionEndHour        = 23;    // server time, exclusive
 input long   InpMagic                 = 20261220;
 input bool   InpEnableLiveTrading     = false;
 input string InpConditionsFile        = "";  // e.g. conditions.txt in MQL5/Files (or Common/Files); overrides condition inputs
+// Directional bias windows (professional term for rise/fall dates):
+// comma-separated inclusive date ranges, server time, e.g.
+// "2000-01-26..2000-02-02,2001-06-30..2001-07-02". When either list is
+// non-empty, windows are the authoritative trend regime: long only inside
+// bullish windows, short only inside bearish windows, flat outside, and an
+// open episode closes when its window ends. Entry conditions still time
+// entries. Supplied via conditions file keys BULLISH_WINDOWS/BEARISH_WINDOWS
+// (secrets in CI); never logged.
+input string InpBullishWindows        = "";
+input string InpBearishWindows        = "";
 
 struct Condition
   {
@@ -79,6 +89,9 @@ struct PosMeta
 enum EpisodeState { STATE_FLAT = 0, STATE_LONG = 1, STATE_SHORT = -1 };
 
 Condition    g_trendLong[], g_trendShort[], g_entryLong[], g_entryShort[];
+datetime     g_bullishStart[], g_bullishEnd[];   // end exclusive (day after)
+datetime     g_bearishStart[], g_bearishEnd[];
+bool         g_useWindows = false;
 PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
@@ -675,10 +688,57 @@ bool InSession()
    return dt.hour >= InpSessionStartHour || dt.hour < InpSessionEndHour;
   }
 
+// Parse "YYYY-MM-DD..YYYY-MM-DD,..." (single date = one day).
+bool ParseWindows(const string spec, datetime &starts[], datetime &ends[])
+  {
+   ArrayResize(starts, 0);
+   ArrayResize(ends, 0);
+   if(StringLen(spec) == 0)
+      return true;
+   string ranges[];
+   int n = StringSplit(spec, ',', ranges);
+   for(int i = 0; i < n; i++)
+     {
+      string r = ranges[i];
+      StringTrimLeft(r);
+      StringTrimRight(r);
+      if(StringLen(r) == 0)
+         continue;
+      string from = r, to = r;
+      int dots = StringFind(r, "..");
+      if(dots >= 0)
+        {
+         from = StringSubstr(r, 0, dots);
+         to = StringSubstr(r, dots + 2);
+        }
+      StringTrimLeft(from); StringTrimRight(from);
+      StringTrimLeft(to);   StringTrimRight(to);
+      datetime start = StringToTime(from);
+      datetime endDay = StringToTime(to);
+      if(start <= 0 || endDay < start)
+         return false;
+      int k = ArraySize(starts);
+      ArrayResize(starts, k + 1);
+      ArrayResize(ends, k + 1);
+      starts[k] = start;
+      ends[k] = endDay + 86400;   // inclusive end date
+     }
+   return true;
+  }
+
+bool InWindows(const datetime now, const datetime &starts[], const datetime &ends[])
+  {
+   for(int i = 0; i < ArraySize(starts); i++)
+      if(now >= starts[i] && now < ends[i])
+         return true;
+   return false;
+  }
+
 // Load condition overrides from file (secret-injected in CI, local file
 // live). Format: TREND_LONG=... etc. Values are never printed.
 bool LoadConditionsFile(string &trendLong, string &trendShort,
-                        string &entryLong, string &entryShort)
+                        string &entryLong, string &entryShort,
+                        string &bullishWindows, string &bearishWindows)
   {
    int h = FileOpen(InpConditionsFile, FILE_READ | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE)
@@ -702,10 +762,15 @@ bool LoadConditionsFile(string &trendLong, string &trendShort,
       else if(key == "TREND_SHORT") trendShort = value;
       else if(key == "ENTRY_LONG")  entryLong = value;
       else if(key == "ENTRY_SHORT") entryShort = value;
+      else if(key == "BULLISH_WINDOWS") bullishWindows = value;
+      else if(key == "BEARISH_WINDOWS") bearishWindows = value;
      }
    FileClose(h);
-   return StringLen(trendLong) > 0 && StringLen(trendShort) > 0 &&
-          StringLen(entryLong) > 0 && StringLen(entryShort) > 0;
+   bool haveWindows = StringLen(bullishWindows) > 0 ||
+                      StringLen(bearishWindows) > 0;
+   return StringLen(entryLong) > 0 && StringLen(entryShort) > 0 &&
+          (haveWindows ||
+           (StringLen(trendLong) > 0 && StringLen(trendShort) > 0));
   }
 
 //+------------------------------------------------------------------+
@@ -713,11 +778,23 @@ int OnInit()
   {
    string trendLong = InpTrendLong, trendShort = InpTrendShort;
    string entryLong = InpEntryLong, entryShort = InpEntryShort;
+   string bullishWindows = InpBullishWindows;
+   string bearishWindows = InpBearishWindows;
    if(StringLen(InpConditionsFile) > 0 &&
-      !LoadConditionsFile(trendLong, trendShort, entryLong, entryShort))
+      !LoadConditionsFile(trendLong, trendShort, entryLong, entryShort,
+                          bullishWindows, bearishWindows))
       return INIT_PARAMETERS_INCORRECT;
-   if(!ParseGroup(trendLong, g_trendLong) ||
-      !ParseGroup(trendShort, g_trendShort) ||
+   if(!ParseWindows(bullishWindows, g_bullishStart, g_bullishEnd) ||
+      !ParseWindows(bearishWindows, g_bearishStart, g_bearishEnd))
+     {
+      Print("Invalid bias windows; refusing to start.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   g_useWindows = ArraySize(g_bullishStart) > 0 ||
+                  ArraySize(g_bearishStart) > 0;
+   if((!g_useWindows &&
+       (!ParseGroup(trendLong, g_trendLong) ||
+        !ParseGroup(trendShort, g_trendShort))) ||
       !ParseGroup(entryLong, g_entryLong) ||
       !ParseGroup(entryShort, g_entryShort))
      {
@@ -778,8 +855,23 @@ void OnTick()
       return;
    g_lastBarTime = barTime;
 
-   bool trendLong = EvalGroup(g_trendLong);
-   bool trendShort = EvalGroup(g_trendShort);
+   bool trendLong, trendShort;
+   if(g_useWindows)
+     {
+      datetime now = TimeCurrent();
+      trendLong = InWindows(now, g_bullishStart, g_bullishEnd);
+      trendShort = InWindows(now, g_bearishStart, g_bearishEnd);
+      if(trendLong && trendShort)   // overlapping windows: stand aside
+        {
+         trendLong = false;
+         trendShort = false;
+        }
+     }
+   else
+     {
+      trendLong = EvalGroup(g_trendLong);
+      trendShort = EvalGroup(g_trendShort);
+     }
 
    // Trend invalidation ends the episode, whatever is open.
    if(g_state == STATE_LONG && !trendLong)

@@ -75,3 +75,22 @@ the `||` optimisation format is passed literally and breaks file open.
 - One symbol per run; multi-pair portfolio testing is future work.
 - Server-time conversion uses the US DST rule; verify against the
   actual broker clock before session-filter conclusions.
+
+## Directional bias windows (rise/fall dates)
+
+Professional terms: **bullish** （看涨） and **bearish** （看跌） windows.
+Optional secrets:
+
+- `EA_BULLISH_WINDOWS=2000-01-26..2000-02-02,2001-06-30..2001-07-02`
+- `EA_BEARISH_WINDOWS=...` (same format)
+
+Comma-separated inclusive date ranges (server time); a single date is
+a one-day window. When either list is set, windows are the
+authoritative trend regime: long episodes only inside bullish
+windows, short only inside bearish, flat outside, open episode closes
+when its window ends, overlapping bullish+bearish = stand aside.
+Entry conditions still time entries; trend condition secrets become
+optional. Each range is masked individually, same leak controls as
+conditions. Note: windows encode hindsight if the dates were chosen
+knowing outcomes — valid for testing execution/compounding given a
+correct call, not as evidence the call can be made in advance.

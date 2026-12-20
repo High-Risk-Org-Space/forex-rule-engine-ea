@@ -48,6 +48,8 @@ jobs:
       EA_TREND_SHORT: ${{ secrets.EA_TREND_SHORT }}
       EA_ENTRY_LONG: ${{ secrets.EA_ENTRY_LONG }}
       EA_ENTRY_SHORT: ${{ secrets.EA_ENTRY_SHORT }}
+      EA_BULLISH_WINDOWS: ${{ secrets.EA_BULLISH_WINDOWS }}
+      EA_BEARISH_WINDOWS: ${{ secrets.EA_BEARISH_WINDOWS }}
       MT5_DEMO_LOGIN: ${{ secrets.MT5_DEMO_LOGIN }}
       MT5_DEMO_PASSWORD: ${{ secrets.MT5_DEMO_PASSWORD }}
       MT5_DEMO_SERVER: ${{ secrets.MT5_DEMO_SERVER }}
