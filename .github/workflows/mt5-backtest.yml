@@ -40,6 +40,15 @@ on:
         description: "Seed for random window baseline"
         default: "1"
         required: true
+      evaluate_every_tick:
+        description: "Evaluate entry conditions every tick instead of per signal bar"
+        type: boolean
+        default: false
+        required: true
+      execution_delay_ms:
+        description: "Tester execution delay ms (0=ideal fills, >0 fixed delay, -1 random)"
+        default: "0"
+        required: true
 
 permissions:
   contents: read
@@ -210,7 +219,7 @@ jobs:
           Deposit=${{ inputs.deposit }}
           Currency=USD
           Leverage=${{ inputs.leverage }}
-          ExecutionMode=0
+          ExecutionMode=${{ inputs.execution_delay_ms }}
           Visual=0
           Report=C:\MT5\report
           ReplaceReport=1
@@ -220,7 +229,8 @@ jobs:
           UseCloud=0
           [TesterInputs]
           InpConditionsFile=conditions.txt
-          InpEnableLiveTrading=false||false||0||true||N
+          InpEnableLiveTrading=false
+          InpEvaluateEveryTick=${{ inputs.evaluate_every_tick }}
           "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
             -ArgumentList '/portable','/config:C:\MT5\tester.ini' -PassThru

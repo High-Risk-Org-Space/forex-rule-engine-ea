@@ -29,6 +29,11 @@ input string InpTrendShort  = "H4:EMA(50).CLOSE_MINUS_EMA_PIPS@1<0;H4:MACD(12,26
 input string InpEntryLong   = "M15:RSI(14).VALUE@1<35;M15:BOLL(20,2).PCTB@1<15";
 input string InpEntryShort  = "M15:RSI(14).VALUE@1>65;M15:BOLL(20,2).PCTB@1>85";
 input ENUM_TIMEFRAMES InpSignalTimeframe = PERIOD_M15;
+// false: evaluate trend/entry conditions once per signal bar (closed-bar
+// signals). true: evaluate on every tick — only adds information when
+// conditions read the forming bar (@0) or windows flip intrabar; position
+// management/supervision already run every tick either way.
+input bool   InpEvaluateEveryTick = false;
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
 input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
@@ -850,10 +855,13 @@ void OnTick()
    Supervise();
    ManagePositions();
 
-   datetime barTime = iTime(_Symbol, InpSignalTimeframe, 0);
-   if(barTime == 0 || barTime == g_lastBarTime)
-      return;
-   g_lastBarTime = barTime;
+   if(!InpEvaluateEveryTick)
+     {
+      datetime barTime = iTime(_Symbol, InpSignalTimeframe, 0);
+      if(barTime == 0 || barTime == g_lastBarTime)
+         return;
+      g_lastBarTime = barTime;
+     }
 
    bool trendLong, trendShort;
    if(g_useWindows)
