@@ -50,16 +50,16 @@ on:
         default: "0"
         required: true
       commission_per_lot_side:
-        description: "Simulated commission USD per lot per side (0=off, e.g. 3.5)"
-        default: "0"
+        description: "Simulated commission USD per lot per side (0=off; raw-spread median ~3.5)"
+        default: "3.5"
         required: true
       swap_long_points:
-        description: "Rollover swap long, points per lot per night"
-        default: "-5"
+        description: "Rollover swap long, points per lot per night (EURUSD median -7.3; see docs per pair)"
+        default: "-7.3"
         required: true
       swap_short_points:
-        description: "Rollover swap short, points per lot per night"
-        default: "1"
+        description: "Rollover swap short, points per lot per night (EURUSD median +1.4; see docs per pair)"
+        default: "1.4"
         required: true
 
 permissions:

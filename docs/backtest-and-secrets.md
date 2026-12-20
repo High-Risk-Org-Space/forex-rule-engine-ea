@@ -98,3 +98,25 @@ re-place the same windows (same count, durations, directions) at
 seeded-random non-overlapping dates inside the test period. Run many
 seeds; the actual calls must beat the random distribution, not just
 finish positive, before the calls count as demonstrated edge.
+
+## Rollover (swap) medians, big brokers
+
+USD per standard lot per night, 8 brokers (Exness, Tickmill,
+Pepperstone, BlackBull, Admirals, AvaTrade, CMC, Plus500), snapshot
+2026-06-15 (fx-brokers.info comparison). Cross-checks Dec 2026:
+IC Markets EURUSD example -6.25/+2.56 points, XM -7.73/+1.17 —
+same neighbourhood. Swap moves with rate differentials; recheck
+before relying on it.
+
+| Pair | Long median | Long mean | Short median | Short mean |
+|---|---|---|---|---|
+| EURUSD | -7.30 | -7.42 | +1.40 | +1.86 |
+| GBPUSD | -4.30 | -4.45 | -1.82 | -1.60 |
+| USDJPY | +9.45 | +9.66 | -18.40 | -18.54 |
+| XAUUSD | -42.50 | -43.88 | +20.75 | +21.50 |
+
+For 5-digit USD-quoted pairs, USD/lot/night equals swap points
+(1 point = $1/lot), so medians drop straight into
+`swap_long_points`/`swap_short_points`. USDJPY/XAUUSD need points
+conversion (tick value differs) — do not paste USD values as points.
+Triple swap Wednesday already set on the custom symbol.
