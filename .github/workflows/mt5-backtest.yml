@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       symbol:
-        description: "Dukascopy symbol"
-        default: "EURUSD"
+        description: "Currency pair"
+        default: "AUDUSD"
         required: true
       start:
         description: "Tester start YYYY-MM-DD (30d warmup fetched before)"
@@ -26,9 +26,9 @@ on:
         default: "40"
         required: true
       use_secret_conditions:
-        description: "Use EA_* secrets instead of dummy conditions"
+        description: "Use EA_* secrets (windows + built-in entry) instead of dummy"
         type: boolean
-        default: false
+        default: true
         required: true
       window_mode:
         description: "actual windows, or random baseline (same durations/directions, seeded random dates)"
@@ -48,11 +48,11 @@ on:
       evaluate_every_tick:
         description: "Evaluate entry conditions every tick instead of per signal bar"
         type: boolean
-        default: false
+        default: true
         required: true
       execution_delay_ms:
         description: "Tester execution delay ms (0=ideal fills, >0 fixed delay, -1 random)"
-        default: "0"
+        default: "100"
         required: true
       commission_per_lot_side:
         description: "Simulated commission USD per lot per side (0=off; raw-spread median ~3.5)"
