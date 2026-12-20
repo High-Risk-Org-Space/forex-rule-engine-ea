@@ -203,7 +203,7 @@ jobs:
           UseRemote=0
           UseCloud=0
           [TesterInputs]
-          InpConditionsFile=conditions.txt||conditions.txt||0||conditions.txt||N
+          InpConditionsFile=conditions.txt
           InpEnableLiveTrading=false||false||0||true||N
           "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
@@ -237,3 +237,4 @@ jobs:
           Remove-Item "$env:APPDATA\MetaQuotes\Terminal\Common\Files\conditions.txt" -Force -ErrorAction SilentlyContinue
           Remove-Item "C:\MT5\report*" -Force -ErrorAction SilentlyContinue
           Remove-Item "C:\MT5\tester.ini" -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\MT5\Tester" -Recurse -Filter conditions.txt -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
