@@ -109,7 +109,7 @@ way; no workflow edit, no manual dispatch.
 ```json
 {
   "defaults": {
-    "symbol": "AUDUSD", "start": "2024-01-08", "end": "2024-02-08",
+    "symbol": "AUDUSD", "start": "2024-01-01", "end": "2026-12-01",
     "deposit": 10000, "leverage": 40,
     "window_mode": "actual", "random_seed": 1,
     "evaluate_every_tick": true, "execution_delay_ms": 100,
@@ -171,7 +171,7 @@ Push requires write access to this repository, so fork PRs cannot
 trigger secret-condition runs; there is no `pull_request` trigger.
 Output stays aggregate-only, no artifacts, secrets never printed.
 Push runs use the config `defaults`/`ea_inputs` (as shipped: symbol
-AUDUSD, 2024-01-08 to 2024-02-08, deposit 10000, leverage 40,
+AUDUSD, 2024-01-01 to 2026-12-01, deposit 10000, leverage 40,
 evaluate every tick, execution delay 100 ms, commission 3.5/lot/side,
 swap auto, pyramid total risk 2.25%, add step 1.0 ATR, channel 20
 bars, Kelly fraction 0.10) with secret conditions and actual
