@@ -57,9 +57,14 @@ Account): `MT5_DEMO_LOGIN`, `MT5_DEMO_PASSWORD`, `MT5_DEMO_SERVER`.
 The workflow writes them into the runner-only tester.ini and deletes
 it afterwards; they are never printed or uploaded.
 
-Verified end-to-end except tester execution: HistData fetch
-(EURUSD 2024-01-08..15: 485,362 ticks, 60,335 M1 bars), compile,
-custom-symbol import (bars=60335, ticks=485362, no diag errors).
+Verified end-to-end 2026-12-20 with a MetaQuotes-Demo account in
+MT5_DEMO_* secrets (dummy conditions, EURUSD, deposit 10000, 40:1):
+2024-01-08..15 final balance 9918.28 (484,573 ticks, 6 deals);
+2024-01-08..04-08 final balance 10029.54 (5,222,024 ticks, 30 deals).
+MT5 generates no report file in this setup, so aggregates come from
+the tester journal (final balance, ticks, deal count only).
+TesterInputs string values must be plain (`InpConditionsFile=conditions.txt`);
+the `||` optimisation format is passed literally and breaks file open.
 
 ## Known limitations
 
