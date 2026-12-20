@@ -103,6 +103,9 @@ datetime     g_bullishStart[], g_bullishEnd[];   // end exclusive (day after)
 datetime     g_bearishStart[], g_bearishEnd[];
 bool         g_useWindows = false;
 double       g_simCommissionTotal = 0.0;
+// Aggregate-only diagnostics (counts, never condition values).
+long         g_diagEvals = 0, g_diagTrend = 0, g_diagEntry = 0;
+long         g_diagTry = 0, g_diagTryOk = 0, g_diagGate = 0;
 PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
@@ -463,6 +466,7 @@ double StreakMultiplier()
 //+------------------------------------------------------------------+
 bool TryEntry(const bool isLong)
   {
+   g_diagTry++;
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
    if(equity <= 0.0)
       return false;
@@ -576,6 +580,7 @@ bool TryEntry(const bool isLong)
      }
    if(newest != 0)
       AddMeta(newest, isCore, slDist);
+   g_diagTryOk++;
    g_attempts++;
    g_entriesToday++;
    g_lastEntryTime = TimeCurrent();
@@ -826,6 +831,8 @@ void OnDeinit(const int reason)
   {
    if(InpCommissionPerLotPerSide > 0.0)
       PrintFormat("SIM_COMMISSION_TOTAL=%.2f", g_simCommissionTotal);
+   PrintFormat("DIAG evals=%I64d trend=%I64d entry=%I64d try=%I64d ok=%I64d gate=%I64d",
+               g_diagEvals, g_diagTrend, g_diagEntry, g_diagTry, g_diagTryOk, g_diagGate);
    ReleaseGroup(g_trendLong);
    ReleaseGroup(g_trendShort);
    ReleaseGroup(g_entryLong);
@@ -904,8 +911,10 @@ void OnTick()
       return;
      }
 
+   g_diagEvals++;
+   if(trendLong || trendShort) g_diagTrend++;
    if(g_dayHalted || !InSession())
-      return;
+     { g_diagGate++; return; }
    if(TimeCurrent() < g_cooldownUntil)
       return;
    if(TimeCurrent() - g_lastEntryTime < InpEntryCooldownMinutes * 60)
@@ -920,6 +929,7 @@ void OnTick()
       // Start an episode only when trend AND entry timing agree.
       if(trendLong && EvalGroup(g_entryLong))
         {
+         g_diagEntry++;
          g_state = STATE_LONG;
          g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
          g_episodePeakEquity = g_episodeStartEquity;
@@ -929,6 +939,7 @@ void OnTick()
         }
       else if(trendShort && EvalGroup(g_entryShort))
         {
+         g_diagEntry++;
          g_state = STATE_SHORT;
          g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
          g_episodePeakEquity = g_episodeStartEquity;
