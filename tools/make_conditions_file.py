@@ -84,11 +84,16 @@ def main() -> int:
             value = os.environ.get(f"EA_{key}", "").strip()
             if not value:
                 if windows and key in ("TREND_LONG", "TREND_SHORT"):
-                    continue  # windows replace trend conditions
-                hint = (" (windows replace trend conditions only; "
-                        "entry conditions are still required)"
-                        if key.startswith("ENTRY") else "")
-                print(f"ERROR: secret EA_{key} is not set{hint}",
+                    continue  # windows are the trend determination
+                if key in ("ENTRY_LONG", "ENTRY_SHORT"):
+                    # Strategy handles everything once trend is
+                    # determined: built-in entry timing applies unless
+                    # overridden by secret.
+                    values[key] = dummy
+                    print(f"EA_{key} not set: using built-in entry timing")
+                    continue
+                print(f"ERROR: secret EA_{key} is not set "
+                      f"(set trend secrets or bullish/bearish windows)",
                       file=sys.stderr)
                 return 1
             # Mask whole value and each segment before anything else runs.
