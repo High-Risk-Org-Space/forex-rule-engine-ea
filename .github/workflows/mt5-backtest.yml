@@ -218,16 +218,31 @@ jobs:
       - name: Aggregate results only (no trade list, no artifacts)
         shell: pwsh
         run: |
-          $report = Get-ChildItem "C:\MT5\report*.htm","C:\MT5\report*.xml" `
-            -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $report) {
-            Write-Host "No report file; tester journal tail:"
-            Get-ChildItem "C:\MT5\Tester\logs\*.log" -ErrorAction SilentlyContinue |
-              Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
-              ForEach-Object { Get-Content $_.FullName -Tail 40 -Encoding Unicode }
-            throw "Tester report missing"
+          $report = Get-ChildItem "C:\MT5" -Recurse -Include "report*.htm","report*.xml" `
+            -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if ($report) {
+            Write-Host "Report: $($report.FullName)"
+            python tools/parse_report.py $report.FullName
+            exit $LASTEXITCODE
           }
-          python tools/parse_report.py $report.FullName
+          # Fallback: aggregate-only lines from the tester journal.
+          $log = Get-ChildItem "C:\MT5\Tester\**\logs\*.log" -Recurse `
+            -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $log) { throw "No report and no tester journal" }
+          $lines = Get-Content $log.FullName -Encoding Unicode
+          $final = $lines | Select-String "final balance" | Select-Object -Last 1
+          $ticks = $lines | Select-String "ticks, .* bars generated" | Select-Object -Last 1
+          $deals = ($lines | Select-String "deal performed").Count
+          if (-not $final) {
+            $lines | Select-Object -Last 40
+            throw "Tester did not complete (no final balance)"
+          }
+          Write-Host "AGGREGATE (journal fallback; no report file generated)"
+          Write-Host $final.Line
+          if ($ticks) { Write-Host $ticks.Line }
+          Write-Host "deals performed: $deals"
 
       - name: Scrub runner secrets
         if: always()
@@ -235,6 +250,6 @@ jobs:
         run: |
           Remove-Item "C:\MT5\MQL5\Files\conditions.txt" -Force -ErrorAction SilentlyContinue
           Remove-Item "$env:APPDATA\MetaQuotes\Terminal\Common\Files\conditions.txt" -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\MT5\report*" -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\MT5" -Recurse -Include "report*.htm","report*.xml" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
           Remove-Item "C:\MT5\tester.ini" -Force -ErrorAction SilentlyContinue
           Get-ChildItem "C:\MT5\Tester" -Recurse -Filter conditions.txt -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
