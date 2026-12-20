@@ -229,6 +229,7 @@ jobs:
             python tools/randomize_windows.py "C:\MT5\MQL5\Files\conditions.txt" "${{ inputs.start }}" "${{ inputs.end }}" "${{ inputs.random_seed }}"
             if ($LASTEXITCODE -ne 0) { throw "window randomisation failed" }
           }
+          python tools/check_trend.py data/bars.csv "C:\MT5\MQL5\Files\conditions.txt"
           $common = "$env:APPDATA\MetaQuotes\Terminal\Common\Files"
           New-Item -ItemType Directory -Force $common | Out-Null
           Copy-Item "C:\MT5\MQL5\Files\conditions.txt" "$common\conditions.txt" -Force
