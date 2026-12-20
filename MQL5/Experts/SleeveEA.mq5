@@ -34,6 +34,11 @@ input ENUM_TIMEFRAMES InpSignalTimeframe = PERIOD_M15;
 // conditions read the forming bar (@0) or windows flip intrabar; position
 // management/supervision already run every tick either way.
 input bool   InpEvaluateEveryTick = false;
+// Simulated commission (account currency per lot per side). MT5 tester
+// commission for custom symbols lives in GUI advanced settings with no
+// reliable config-file route, so the EA tracks it: total printed on
+// deinit as SIM_COMMISSION_TOTAL for aggregate adjustment. 0 = off.
+input double InpCommissionPerLotPerSide = 0.0;
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
 input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
@@ -97,6 +102,7 @@ Condition    g_trendLong[], g_trendShort[], g_entryLong[], g_entryShort[];
 datetime     g_bullishStart[], g_bullishEnd[];   // end exclusive (day after)
 datetime     g_bearishStart[], g_bearishEnd[];
 bool         g_useWindows = false;
+double       g_simCommissionTotal = 0.0;
 PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
@@ -818,6 +824,8 @@ int OnInit()
 
 void OnDeinit(const int reason)
   {
+   if(InpCommissionPerLotPerSide > 0.0)
+      PrintFormat("SIM_COMMISSION_TOTAL=%.2f", g_simCommissionTotal);
    ReleaseGroup(g_trendLong);
    ReleaseGroup(g_trendShort);
    ReleaseGroup(g_entryLong);
@@ -836,6 +844,9 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
       return;
    if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic)
       return;
+   if(InpCommissionPerLotPerSide > 0.0)
+      g_simCommissionTotal += HistoryDealGetDouble(trans.deal, DEAL_VOLUME) *
+                              InpCommissionPerLotPerSide;
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)
       return;

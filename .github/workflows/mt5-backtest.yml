@@ -49,6 +49,18 @@ on:
         description: "Tester execution delay ms (0=ideal fills, >0 fixed delay, -1 random)"
         default: "0"
         required: true
+      commission_per_lot_side:
+        description: "Simulated commission USD per lot per side (0=off, e.g. 3.5)"
+        default: "0"
+        required: true
+      swap_long_points:
+        description: "Rollover swap long, points per lot per night"
+        default: "-5"
+        required: true
+      swap_short_points:
+        description: "Rollover swap short, points per lot per night"
+        default: "1"
+        required: true
 
 permissions:
   contents: read
@@ -75,12 +87,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Public HistData zips only. Never cache conditions/reports/anything
+      # secret-derived: fork PRs can restore base-branch caches.
+      - name: Cache HistData monthly zips
+        uses: actions/cache@v4
+        with:
+          path: histdata-cache
+          key: histdata-${{ inputs.symbol }}-${{ inputs.start }}-${{ inputs.end }}
+          restore-keys: |
+            histdata-${{ inputs.symbol }}-
+
       - name: Fetch HistData ticks (with warmup)
         shell: pwsh
         run: |
           $start = "${{ inputs.start }}"
           python tools/fetch_histdata.py --symbol "${{ inputs.symbol }}" `
-            --start $start --end "${{ inputs.end }}" --warmup-days 30 --out data
+            --start $start --end "${{ inputs.end }}" --warmup-days 30 --out data --cache-dir histdata-cache
 
       - name: Download and verify MT5 installer
         shell: pwsh
@@ -149,8 +171,8 @@ jobs:
           DIGITS=$($meta.digits)
           TICKS=ticks.csv
           BARS=bars.csv
-          SWAP_LONG=-5.0
-          SWAP_SHORT=1.0
+          SWAP_LONG=${{ inputs.swap_long_points }}
+          SWAP_SHORT=${{ inputs.swap_short_points }}
           "@ | Set-Content "$files\import.cfg" -Encoding ASCII
           @"
           [StartUp]
@@ -231,6 +253,7 @@ jobs:
           InpConditionsFile=conditions.txt
           InpEnableLiveTrading=false
           InpEvaluateEveryTick=${{ inputs.evaluate_every_tick }}
+          InpCommissionPerLotPerSide=${{ inputs.commission_per_lot_side }}
           "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
             -ArgumentList '/portable','/config:C:\MT5\tester.ini' -PassThru
@@ -269,6 +292,13 @@ jobs:
           Write-Host $final.Line
           if ($ticks) { Write-Host $ticks.Line }
           Write-Host "deals performed: $deals"
+          $sim = $lines | Select-String "SIM_COMMISSION_TOTAL=([0-9.]+)" | Select-Object -Last 1
+          if ($sim) {
+            $comm = [double]$sim.Matches[0].Groups[1].Value
+            $bal = [double]([regex]::Match($final.Line, "final balance ([0-9.]+)").Groups[1].Value)
+            Write-Host ("simulated commission total: {0:N2}" -f $comm)
+            Write-Host ("final balance after commission: {0:N2}" -f ($bal - $comm))
+          }
 
       - name: Scrub runner secrets
         if: always()

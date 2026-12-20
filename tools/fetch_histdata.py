@@ -82,6 +82,8 @@ def main() -> int:
     ap.add_argument("--end", required=True, help="tester end YYYY-MM-DD (exclusive)")
     ap.add_argument("--warmup-days", type=int, default=30)
     ap.add_argument("--out", default="data")
+    ap.add_argument("--cache-dir", default="",
+                    help="reuse/store monthly zips here (public data only)")
     args = ap.parse_args()
 
     start = dt.date.fromisoformat(args.start)
@@ -98,8 +100,18 @@ def main() -> int:
     ticks = []
     bars = {}
     for year, month in months_between(warm_start, end):
-        print(f"fetching {args.symbol} {year}-{month:02d}", flush=True)
-        blob = fetch_month(args.symbol, year, month)
+        cache_path = (Path(args.cache_dir) /
+                      f"{args.symbol}-{year}-{month:02d}.zip"
+                      if args.cache_dir else None)
+        if cache_path and cache_path.exists() and cache_path.stat().st_size > 0:
+            print(f"cache hit {args.symbol} {year}-{month:02d}", flush=True)
+            blob = cache_path.read_bytes()
+        else:
+            print(f"fetching {args.symbol} {year}-{month:02d}", flush=True)
+            blob = fetch_month(args.symbol, year, month)
+            if cache_path and blob and zipfile.is_zipfile(io.BytesIO(blob)):
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_bytes(blob)
         if not blob or not zipfile.is_zipfile(io.BytesIO(blob)):
             print(f"WARN: no zip for {year}-{month:02d}", file=sys.stderr)
             continue
