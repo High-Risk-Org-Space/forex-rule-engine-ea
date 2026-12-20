@@ -63,16 +63,17 @@ input double InpMaxEffectiveLeverage  = 5.0;   // aggregate notional / equity ca
 input double InpMaxMarginUsePercent   = 35.0;  // margin / equity cap
 input double InpMinFreeMarginPercent  = 50.0;  // free margin after order, % of equity
 input int    InpAtrPeriod             = 14;
+input double InpMinAtrPips            = 8.0;   // diagnostics: low-ATR entries bled
 input double InpCoreSlAtrMult         = 2.0;
-input double InpCoreTpR               = 3.0;   // core target in R
+input double InpCoreTpR               = 1.0;   // core target in R
 input double InpScalpSlAtrMult        = 1.5;
 input double InpScalpTpR              = 1.0;   // scalp target in R
 input double InpTrailAtrMult          = 2.0;
 input int    InpMaxSpreadPoints       = 30;
 input double InpMinTargetCostMultiple = 4.0;   // target >= N x spread distance
 input int    InpEntryCooldownMinutes  = 15;
-input int    InpSessionStartHour      = 8;     // server time
-input int    InpSessionEndHour        = 23;    // server time, exclusive
+input int    InpSessionStartHour      = 9;     // server time
+input int    InpSessionEndHour        = 13;    // server time, exclusive
 input long   InpMagic                 = 20261220;
 input bool   InpEnableLiveTrading     = false;
 input string InpConditionsFile        = "";  // e.g. conditions.txt in MQL5/Files (or Common/Files); overrides condition inputs
@@ -520,6 +521,8 @@ bool TryEntry(const bool isLong)
       return false;
    double atr;
    if(!BufferValue(g_atrHandle, 0, 1, atr) || atr <= 0.0)
+      return false;
+   if(PipSize() > 0.0 && atr / PipSize() < InpMinAtrPips)
       return false;
 
    bool isCore = !HasCorePosition();
