@@ -106,6 +106,10 @@ double       g_simCommissionTotal = 0.0;
 // Aggregate-only diagnostics (counts, never condition values).
 long         g_diagEvals = 0, g_diagTrend = 0, g_diagEntry = 0;
 long         g_diagTry = 0, g_diagTryOk = 0, g_diagGate = 0;
+// Aggregate outcome stats (counts/sums only, no trade list).
+long         g_statWins = 0, g_statLosses = 0, g_statEpisodes = 0, g_statEpisodesWon = 0;
+double       g_statGrossWin = 0.0, g_statGrossLoss = 0.0, g_statSwap = 0.0;
+double       g_statPeakEquity = 0.0, g_statMaxDrawdown = 0.0;
 PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
@@ -434,6 +438,14 @@ void CloseAllOwn(const string reason)
 
 void EndEpisode(const string reason)
   {
+   if(g_episodeStartEquity > 0.0)
+     {
+      g_statEpisodes++;
+      // Approx: equity at close vs episode start (positions closed below
+      // realise near current equity).
+      if(AccountInfoDouble(ACCOUNT_EQUITY) > g_episodeStartEquity)
+         g_statEpisodesWon++;
+     }
    CloseAllOwn(reason);
    g_state = STATE_FLAT;
    g_attempts = 0;
@@ -665,6 +677,9 @@ void ManagePositions()
 void Supervise()
   {
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(equity > g_statPeakEquity) g_statPeakEquity = equity;
+   if(g_statPeakEquity - equity > g_statMaxDrawdown)
+      g_statMaxDrawdown = g_statPeakEquity - equity;
    MqlDateTime dt;
    TimeToStruct(TimeCurrent(), dt);
    int dayKey = dt.year * 1000 + dt.day_of_year;
@@ -833,6 +848,10 @@ void OnDeinit(const int reason)
       PrintFormat("SIM_COMMISSION_TOTAL=%.2f", g_simCommissionTotal);
    PrintFormat("DIAG evals=%I64d trend=%I64d entry=%I64d try=%I64d ok=%I64d gate=%I64d",
                g_diagEvals, g_diagTrend, g_diagEntry, g_diagTry, g_diagTryOk, g_diagGate);
+   double pf = (g_statGrossLoss < 0.0) ? g_statGrossWin / -g_statGrossLoss : 0.0;
+   PrintFormat("STATS wins=%I64d losses=%I64d grossWin=%.2f grossLoss=%.2f pf=%.2f swap=%.2f maxDD=%.2f episodes=%I64d episodesWon=%I64d",
+               g_statWins, g_statLosses, g_statGrossWin, g_statGrossLoss, pf,
+               g_statSwap, g_statMaxDrawdown, g_statEpisodes, g_statEpisodesWon);
    ReleaseGroup(g_trendLong);
    ReleaseGroup(g_trendShort);
    ReleaseGroup(g_entryLong);
@@ -860,6 +879,9 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
    double net = HistoryDealGetDouble(trans.deal, DEAL_PROFIT) +
                 HistoryDealGetDouble(trans.deal, DEAL_SWAP) +
                 HistoryDealGetDouble(trans.deal, DEAL_COMMISSION);
+   g_statSwap += HistoryDealGetDouble(trans.deal, DEAL_SWAP);
+   if(net > 0.0)      { g_statWins++;   g_statGrossWin += net; }
+   else if(net < 0.0) { g_statLosses++; g_statGrossLoss += net; }
    if(net > 0.0)      { g_winStreak++;  g_lossStreak = 0; }
    else if(net < 0.0) { g_lossStreak++; g_winStreak = 0; }
   }

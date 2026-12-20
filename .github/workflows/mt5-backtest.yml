@@ -312,6 +312,8 @@ jobs:
           Write-Host "deals performed: $deals"
           $diag = $lines | Select-String "DIAG evals=" | Select-Object -Last 1
           if ($diag) { Write-Host ($diag.Line -replace '.*(DIAG evals=.*)', '$1') }
+          $stats = $lines | Select-String "STATS wins=" | Select-Object -Last 1
+          if ($stats) { Write-Host ($stats.Line -replace '.*(STATS wins=.*)', '$1') }
           $sim = $lines | Select-String "SIM_COMMISSION_TOTAL=([0-9.]+)" | Select-Object -Last 1
           if ($sim) {
             $comm = [double]$sim.Matches[0].Groups[1].Value
