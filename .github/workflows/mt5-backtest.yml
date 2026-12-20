@@ -30,6 +30,16 @@ on:
         type: boolean
         default: false
         required: true
+      window_mode:
+        description: "actual windows, or random baseline (same durations/directions, seeded random dates)"
+        type: choice
+        options: [actual, random]
+        default: actual
+        required: true
+      random_seed:
+        description: "Seed for random window baseline"
+        default: "1"
+        required: true
 
 permissions:
   contents: read
@@ -166,6 +176,10 @@ jobs:
         shell: pwsh
         run: |
           python tools/make_conditions_file.py "C:\MT5\MQL5\Files\conditions.txt"
+          if ("${{ inputs.window_mode }}" -eq "random") {
+            python tools/randomize_windows.py "C:\MT5\MQL5\Files\conditions.txt" "${{ inputs.start }}" "${{ inputs.end }}" "${{ inputs.random_seed }}"
+            if ($LASTEXITCODE -ne 0) { throw "window randomisation failed" }
+          }
           $common = "$env:APPDATA\MetaQuotes\Terminal\Common\Files"
           New-Item -ItemType Directory -Force $common | Out-Null
           Copy-Item "C:\MT5\MQL5\Files\conditions.txt" "$common\conditions.txt" -Force
