@@ -39,6 +39,17 @@ input bool   InpEvaluateEveryTick = false;
 // reliable config-file route, so the EA tracks it: total printed on
 // deinit as SIM_COMMISSION_TOTAL for aggregate adjustment. 0 = off.
 input double InpCommissionPerLotPerSide = 0.0;
+// Trend-rider mode: few leveraged holds through the trend window, wide
+// percentage stop/trail, pyramid on favourable moves. No pullback scalp
+// churn. Entry is immediate when trend is active.
+input bool   InpRiderMode             = false;
+input double InpRiderLeverage         = 2.0;   // initial notional / equity
+input double InpRiderMaxLeverage      = 4.0;   // after pyramiding
+input double InpRiderAddLeverage      = 0.5;   // per pyramid add
+input double InpRiderAddStepPercent   = 2.0;   // favourable move per add
+input double InpRiderStopPercent      = 3.0;   // initial stop, % of price
+input double InpRiderTrailPercent     = 2.5;   // trail distance, % of price
+input double InpRiderTrailArmPercent  = 2.0;   // arm trail after this move
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
 input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
@@ -110,6 +121,8 @@ long         g_diagTry = 0, g_diagTryOk = 0, g_diagGate = 0;
 long         g_statWins = 0, g_statLosses = 0, g_statEpisodes = 0, g_statEpisodesWon = 0;
 double       g_statGrossWin = 0.0, g_statGrossLoss = 0.0, g_statSwap = 0.0;
 double       g_statPeakEquity = 0.0, g_statMaxDrawdown = 0.0;
+double       g_riderLastAddPrice = 0.0;
+double       g_riderPeakPrice = 0.0;
 PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
@@ -451,7 +464,10 @@ void EndEpisode(const string reason)
    g_attempts = 0;
    g_episodeStartEquity = 0.0;
    g_episodePeakEquity = 0.0;
-   g_cooldownUntil = TimeCurrent() + InpEntryCooldownMinutes * 60;
+   g_cooldownUntil = TimeCurrent() +
+      (InpRiderMode ? 24 * 3600 : InpEntryCooldownMinutes * 60);
+   g_riderPeakPrice = 0.0;
+   g_riderLastAddPrice = 0.0;
   }
 
 double NormalizeLotsDown(double lots)
@@ -600,10 +616,110 @@ bool TryEntry(const bool isLong)
   }
 
 //+------------------------------------------------------------------+
+//| Trend-rider entry: size by target effective leverage             |
+//+------------------------------------------------------------------+
+bool TryRiderEntry(const bool isLong, const double leverageChunk)
+  {
+   g_diagTry++;
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   MqlTick tick;
+   if(equity <= 0.0 || !SymbolInfoTick(_Symbol, tick))
+      return false;
+   double price = isLong ? tick.ask : tick.bid;
+   double contract = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+   if(price <= 0.0 || contract <= 0.0)
+      return false;
+   // Notional per lot in account currency approx: contract * price for
+   // USD-quoted; for other quotes this is approximate and margin checks
+   // below remain authoritative.
+   double lots = NormalizeLotsDown(equity * leverageChunk / (contract * price));
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   if(lots < minLot)
+      lots = minLot;
+   int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+   double slDist = price * InpRiderStopPercent / 100.0;
+   double sl = NormalizeDouble(isLong ? price - slDist : price + slDist, digits);
+   ENUM_ORDER_TYPE orderType = isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double newMargin = 0.0;
+   if(!OrderCalcMargin(orderType, _Symbol, lots, price, newMargin))
+      return false;
+   if((AccountInfoDouble(ACCOUNT_MARGIN) + newMargin) / equity * 100.0 >
+      InpMaxMarginUsePercent)
+      return false;
+   bool sent = isLong ? g_trade.Buy(lots, _Symbol, price, sl, 0.0, "rider")
+                      : g_trade.Sell(lots, _Symbol, price, sl, 0.0, "rider");
+   if(!sent || g_trade.ResultRetcode() != TRADE_RETCODE_DONE)
+     {
+      Print("Rider order failed, retcode=", g_trade.ResultRetcode());
+      return false;
+     }
+   g_diagTryOk++;
+   g_attempts++;
+   g_entriesToday++;
+   g_lastEntryTime = TimeCurrent();
+   g_riderLastAddPrice = price;
+   if(g_riderPeakPrice == 0.0)
+      g_riderPeakPrice = price;
+   return true;
+  }
+
+// Aggregate notional / equity across own positions (approx).
+double OwnEffectiveLeverage()
+  {
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(equity <= 0.0)
+      return 0.0;
+   double contract = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+   double notional = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !IsOwnPosition())
+         continue;
+      notional += PositionGetDouble(POSITION_VOLUME) * contract *
+                  PositionGetDouble(POSITION_PRICE_CURRENT);
+     }
+   return notional / equity;
+  }
+
+//+------------------------------------------------------------------+
 //| Position management: partial TP, breakeven, core trailing        |
 //+------------------------------------------------------------------+
 void ManagePositions()
   {
+   if(InpRiderMode)
+     {
+      MqlTick rtick;
+      if(!SymbolInfoTick(_Symbol, rtick) || OwnPositionCount() == 0)
+         return;
+      bool isLong = (g_state == STATE_LONG);
+      double cur = isLong ? rtick.bid : rtick.ask;
+      if(g_riderPeakPrice == 0.0)
+         g_riderPeakPrice = cur;
+      if(isLong && cur > g_riderPeakPrice) g_riderPeakPrice = cur;
+      if(!isLong && cur < g_riderPeakPrice) g_riderPeakPrice = cur;
+      // Arm trail after favourable move from first entry price.
+      double armDist = g_riderLastAddPrice * InpRiderTrailArmPercent / 100.0;
+      bool armed = isLong ? (g_riderPeakPrice - g_riderLastAddPrice >= armDist)
+                          : (g_riderLastAddPrice - g_riderPeakPrice >= armDist);
+      if(!armed)
+         return;
+      int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
+      double trail = g_riderPeakPrice * InpRiderTrailPercent / 100.0;
+      double candidate = NormalizeDouble(
+         isLong ? g_riderPeakPrice - trail : g_riderPeakPrice + trail, digits);
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || !IsOwnPosition())
+            continue;
+         double sl = PositionGetDouble(POSITION_SL);
+         if((isLong && candidate > sl) ||
+            (!isLong && (sl == 0.0 || candidate < sl)))
+            g_trade.PositionModify(ticket, candidate, 0.0);
+        }
+      return;
+     }
    double atr;
    if(!BufferValue(g_atrHandle, 0, 1, atr) || atr <= 0.0)
       return;
@@ -935,6 +1051,44 @@ void OnTick()
 
    g_diagEvals++;
    if(trendLong || trendShort) g_diagTrend++;
+   if(InpRiderMode)
+     {
+      if(g_dayHalted)
+         return;
+      bool wantLong = trendLong && !trendShort;
+      bool wantShort = trendShort && !trendLong;
+      if(!wantLong && !wantShort)
+         return;
+      if(g_state == STATE_FLAT)
+        {
+         if(TimeCurrent() < g_cooldownUntil)
+            return;
+         g_state = wantLong ? STATE_LONG : STATE_SHORT;
+         g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
+         g_episodePeakEquity = g_episodeStartEquity;
+         g_attempts = 0;
+         g_riderPeakPrice = 0.0;
+         g_diagEntry++;
+         if(!TryRiderEntry(wantLong, InpRiderLeverage))
+            g_state = STATE_FLAT;
+         return;
+        }
+      // Pyramid on favourable steps while trend holds.
+      MqlTick tick;
+      if(!SymbolInfoTick(_Symbol, tick))
+         return;
+      double cur = wantLong ? tick.ask : tick.bid;
+      double step = g_riderLastAddPrice * InpRiderAddStepPercent / 100.0;
+      bool stepped = wantLong ? (cur - g_riderLastAddPrice >= step)
+                              : (g_riderLastAddPrice - cur >= step);
+      if(stepped && OwnEffectiveLeverage() + InpRiderAddLeverage <=
+                     InpRiderMaxLeverage + 0.01)
+        {
+         g_diagEntry++;
+         TryRiderEntry(wantLong, InpRiderAddLeverage);
+        }
+      return;
+     }
    if(g_dayHalted || !InSession())
      { g_diagGate++; return; }
    if(TimeCurrent() < g_cooldownUntil)

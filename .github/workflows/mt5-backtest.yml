@@ -45,6 +45,11 @@ on:
         type: boolean
         default: true
         required: true
+      rider_mode:
+        description: "Trend-rider mode (few leveraged holds, wide trail)"
+        type: boolean
+        default: true
+        required: true
       evaluate_every_tick:
         description: "Evaluate entry conditions every tick instead of per signal bar"
         type: boolean
@@ -273,6 +278,7 @@ jobs:
           InpEnableLiveTrading=false
           InpEvaluateEveryTick=${{ inputs.evaluate_every_tick }}
           InpCommissionPerLotPerSide=${{ inputs.commission_per_lot_side }}
+          InpRiderMode=${{ inputs.rider_mode }}
           "@ | Set-Content "C:\MT5\tester.ini" -Encoding ASCII
           $p = Start-Process "C:\MT5\terminal64.exe" `
             -ArgumentList '/portable','/config:C:\MT5\tester.ini' -PassThru
