@@ -85,7 +85,11 @@ def main() -> int:
             if not value:
                 if windows and key in ("TREND_LONG", "TREND_SHORT"):
                     continue  # windows replace trend conditions
-                print(f"ERROR: secret EA_{key} is not set", file=sys.stderr)
+                hint = (" (windows replace trend conditions only; "
+                        "entry conditions are still required)"
+                        if key.startswith("ENTRY") else "")
+                print(f"ERROR: secret EA_{key} is not set{hint}",
+                      file=sys.stderr)
                 return 1
             # Mask whole value and each segment before anything else runs.
             print(f"::add-mask::{value}")
