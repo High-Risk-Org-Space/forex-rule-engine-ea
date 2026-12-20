@@ -51,6 +51,51 @@ input double InpRiderStopPercent      = 3.0;   // initial stop, % of price
 input double InpRiderTrailPercent     = 2.5;   // trail distance, % of price
 input double InpRiderTrailArmPercent  = 2.0;   // arm trail after this move
 
+//--- strategy benchmark modes (orthogonal; defaults = current behaviour)
+// Pyramid shape applied inside one trend episode. Shares are of
+// InpPyramidTotalRiskPercent (planned stack risk), not of notional.
+// PYR_HYBRID = decreasing 50/30/20 stack, then pullback scalp harvesting
+// resumes once the stack is complete.
+enum PyramidMode
+  {
+   PYR_CURRENT = 0,        // repeated pullback entries (current)
+   PYR_DECREASING = 1,     // 50/30/20 on +ATR continuation
+   PYR_EQUAL_BREAKOUT = 2, // equal thirds on channel breakout
+   PYR_ACCELERATING = 3,   // 20/35/45 probe, adds need locked profit
+   PYR_HYBRID = 4          // 50/30/20 stack + scalp overlay after
+  };
+enum ExitMode
+  {
+   EXIT_CURRENT = 0,       // fixed TP, scalp half-at-1R, core BE+trail
+   EXIT_SHARED_ATR = 1,    // no TP/partial; shared ATR trail, BE floor
+   EXIT_DONCHIAN = 2,      // no TP; BE ratchet, N-bar channel exit
+   EXIT_CORE_RUNNER = 3    // scale-out partials + runner ATR trail
+  };
+enum SizingMode
+  {
+   SIZE_FIXED = 0,                 // flat risk % every entry
+   SIZE_ANTI_MARTINGALE = 1,       // current mild streak multiplier
+   SIZE_ANTI_MARTINGALE_STRONG = 2,// 1x -> 1.5x -> 2x, reset on loss
+   SIZE_FRACTIONAL_KELLY = 3       // capped fractional-Kelly risk %
+  };
+input PyramidMode InpPyramidMode = PYR_CURRENT;
+input ExitMode    InpExitMode    = EXIT_CURRENT;
+input SizingMode  InpSizingMode  = SIZE_ANTI_MARTINGALE;
+// Planned total risk of a 3-tranche pyramid stack, % of equity before the
+// sizing multiplier. Default 2.25 = 3 x the current 0.75%/entry, so a
+// completed stack risks about what three current entries risk.
+input double InpPyramidTotalRiskPercent = 2.25;
+input double InpPyramidAddAtrStep       = 1.0;  // favourable ATRs per add
+input int    InpBreakoutBars            = 20;   // swing/channel lookback
+input int    InpDonchianExitBars        = 20;   // channel-exit lookback
+// Fractional-Kelly assumptions (estimates, not measured edge): risk % =
+// InpKellyFraction * (p - (1-p)/payoff), expressed as a multiplier on
+// InpRiskPerEntryPercent and capped by InpKellyMaxMultiplier.
+input double InpKellyWinRate       = 0.55;
+input double InpKellyPayoff        = 1.2;   // avg win / avg loss in R
+input double InpKellyFraction      = 0.10;  // tenth-Kelly: estimation error
+input double InpKellyMaxMultiplier = 2.0;
+
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
 input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
 input double InpEpisodeBudgetPercent  = 7.5;   // max loss per trend episode
@@ -112,6 +157,8 @@ struct PosMeta
    long   spreadPts;
    double mfeR;
    double maeR;
+   bool   isPyramid;
+   int    pyramidStage;  // 0..2 for pyramid tranches, -1 otherwise
   };
 
 enum EpisodeState { STATE_FLAT = 0, STATE_LONG = 1, STATE_SHORT = -1 };
@@ -150,6 +197,12 @@ int          g_dayKey = 0;
 double       g_dayStartEquity = 0.0;
 int          g_entriesToday = 0;
 bool         g_dayHalted = false;
+// Pyramid stack state for the active episode. Stage = next tranche index
+// (0 = none opened yet, 3 = stack complete). Anchor = last tranche entry
+// price/ATR, from which the next add's confirmation is measured.
+int          g_pyramidStage = 0;
+double       g_pyramidAnchorPrice = 0.0;
+double       g_pyramidAnchorAtr = 0.0;
 
 //+------------------------------------------------------------------+
 //| Condition-string parser / evaluator (same grammar as v0)         |
@@ -392,7 +445,8 @@ int MetaIndex(const ulong ticket)
    return -1;
   }
 
-void AddMeta(const ulong ticket, const bool isCore, const double riskDist)
+void AddMeta(const ulong ticket, const bool isCore, const double riskDist,
+             const bool isPyramid = false, const int pyramidStage = -1)
   {
    int idx = ArraySize(g_meta);
    ArrayResize(g_meta, idx + 1);
@@ -409,6 +463,8 @@ void AddMeta(const ulong ticket, const bool isCore, const double riskDist)
    g_meta[idx].spreadPts = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
    g_meta[idx].mfeR = 0.0;
    g_meta[idx].maeR = 0.0;
+   g_meta[idx].isPyramid = isPyramid;
+   g_meta[idx].pyramidStage = pyramidStage;
   }
 
 void PruneMeta()
@@ -489,6 +545,9 @@ void EndEpisode(const string reason)
       (InpRiderMode ? 24 * 3600 : InpEntryCooldownMinutes * 60);
    g_riderPeakPrice = 0.0;
    g_riderLastAddPrice = 0.0;
+   g_pyramidStage = 0;
+   g_pyramidAnchorPrice = 0.0;
+   g_pyramidAnchorAtr = 0.0;
   }
 
 double NormalizeLotsDown(double lots)
@@ -500,9 +559,35 @@ double NormalizeLotsDown(double lots)
    return MathMin(lots, maxLot);
   }
 
-double StreakMultiplier()
+// Sizing multiplier on the base risk % (per entry, or per pyramid stack).
+// Streaks count closed deals (partial closes included), as before.
+double SizingMultiplier()
   {
-   // Anti-martingale: size up modestly after wins, down after losses.
+   if(InpSizingMode == SIZE_FIXED)
+      return 1.0;
+   if(InpSizingMode == SIZE_ANTI_MARTINGALE_STRONG)
+     {
+      // 1x -> 1.5x -> 2x on consecutive winners; any loss resets to base.
+      if(g_lossStreak > 0)
+         return 1.0;
+      if(g_winStreak >= 2)
+         return 2.0;
+      if(g_winStreak == 1)
+         return 1.5;
+      return 1.0;
+     }
+   if(InpSizingMode == SIZE_FRACTIONAL_KELLY)
+     {
+      if(InpRiskPerEntryPercent <= 0.0 || InpKellyPayoff <= 0.0)
+         return 0.0;
+      double p = MathMax(0.0, MathMin(1.0, InpKellyWinRate));
+      double kelly = p - (1.0 - p) / InpKellyPayoff;
+      double riskPercent = 100.0 * InpKellyFraction * kelly;
+      double mult = riskPercent / InpRiskPerEntryPercent;
+      return MathMax(0.0, MathMin(mult, InpKellyMaxMultiplier));
+     }
+   // SIZE_ANTI_MARTINGALE (default): size up modestly after wins, down
+   // after losses. This is the pre-benchmark behaviour, unchanged.
    if(g_winStreak > 0)
       return MathMin(1.0 + 0.15 * g_winStreak, 1.6);
    if(g_lossStreak > 0)
@@ -510,10 +595,138 @@ double StreakMultiplier()
    return 1.0;
   }
 
+// Share of the planned stack risk for tranche `stage` (0,1,2).
+double PyramidShare(const int stage)
+  {
+   if(stage < 0 || stage > 2)
+      return 0.0;
+   if(InpPyramidMode == PYR_DECREASING || InpPyramidMode == PYR_HYBRID)
+      return (stage == 0) ? 0.50 : (stage == 1) ? 0.30 : 0.20;
+   if(InpPyramidMode == PYR_EQUAL_BREAKOUT)
+      return 1.0 / 3.0;
+   if(InpPyramidMode == PYR_ACCELERATING)
+      return (stage == 0) ? 0.20 : (stage == 1) ? 0.35 : 0.45;
+   return 0.0;
+  }
+
+// Closed-bar close beyond the prior N-bar swing/channel extreme. The
+// channel is bars 2..N+1, so the confirming closed bar (shift 1) is not
+// part of its own channel.
+bool ChannelBreakout(const bool isLong)
+  {
+   int bars = MathMax(2, InpBreakoutBars);
+   double close1 = iClose(_Symbol, InpSignalTimeframe, 1);
+   if(close1 <= 0.0)
+      return false;
+   if(isLong)
+     {
+      int idx = iHighest(_Symbol, InpSignalTimeframe, MODE_HIGH, bars, 2);
+      if(idx < 0)
+         return false;
+      double level = iHigh(_Symbol, InpSignalTimeframe, idx);
+      return level > 0.0 && close1 > level;
+     }
+   int idx = iLowest(_Symbol, InpSignalTimeframe, MODE_LOW, bars, 2);
+   if(idx < 0)
+      return false;
+   double level = iLow(_Symbol, InpSignalTimeframe, idx);
+   return level > 0.0 && close1 < level;
+  }
+
+// Donchian channel exit: closed-bar close through the opposite side of
+// the prior N-bar channel (bars 2..N+1, as above).
+bool DonchianExitTriggered(const bool isLong)
+  {
+   int bars = MathMax(2, InpDonchianExitBars);
+   double close1 = iClose(_Symbol, InpSignalTimeframe, 1);
+   if(close1 <= 0.0)
+      return false;
+   if(isLong)
+     {
+      int idx = iLowest(_Symbol, InpSignalTimeframe, MODE_LOW, bars, 2);
+      if(idx < 0)
+         return false;
+      double level = iLow(_Symbol, InpSignalTimeframe, idx);
+      return level > 0.0 && close1 < level;
+     }
+   int idx = iHighest(_Symbol, InpSignalTimeframe, MODE_HIGH, bars, 2);
+   if(idx < 0)
+      return false;
+   double level = iHigh(_Symbol, InpSignalTimeframe, idx);
+   return level > 0.0 && close1 > level;
+  }
+
+// True when every own position's stop is at/beyond its entry (profit
+// locked or breakeven). Also returns aggregate floating profit + swap.
+// NOTE: leaves the last scanned position selected; callers must not rely
+// on the previous selection afterwards.
+bool OwnStackProfitLocked(const bool isLong, double &profit)
+  {
+   profit = 0.0;
+   int count = 0;
+   bool locked = true;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !IsOwnPosition())
+         continue;
+      count++;
+      profit += PositionGetDouble(POSITION_PROFIT) +
+                PositionGetDouble(POSITION_SWAP);
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl = PositionGetDouble(POSITION_SL);
+      if(isLong ? (sl < entry) : (sl == 0.0 || sl > entry))
+         locked = false;
+     }
+   return count > 0 && locked;
+  }
+
+// Confirmation gate for pyramid adds (tranches 2 and 3). Measured from
+// the previous tranche's entry; never bypasses the session/window/
+// cooldown/cost/margin checks around it.
+bool PyramidAddConfirmed(const bool isLong)
+  {
+   if(g_pyramidStage < 1 || g_pyramidStage > 2)
+      return false;
+   if(g_pyramidAnchorPrice <= 0.0 || g_pyramidAnchorAtr <= 0.0)
+      return false;
+   if(OwnPositionCount() == 0)
+      return false;   // stack already stopped out: no orphan adds
+   MqlTick tick;
+   if(!SymbolInfoTick(_Symbol, tick))
+      return false;
+   double cur = isLong ? tick.bid : tick.ask;
+   double favourable = isLong ? cur - g_pyramidAnchorPrice
+                              : g_pyramidAnchorPrice - cur;
+   double step = MathMax(InpPyramidAddAtrStep, 0.0);
+   bool atrOk = (step > 0.0) ? (favourable >= step * g_pyramidAnchorAtr)
+                             : (favourable > 0.0);
+   if(InpPyramidMode == PYR_DECREASING || InpPyramidMode == PYR_HYBRID)
+      return atrOk;
+   if(InpPyramidMode == PYR_EQUAL_BREAKOUT)
+      return favourable > 0.0 && ChannelBreakout(isLong);
+   if(InpPyramidMode == PYR_ACCELERATING)
+     {
+      if(!atrOk)
+         return false;
+      double profit = 0.0;
+      if(!OwnStackProfitLocked(isLong, profit))
+         return false;
+      // Larger layers only from house money: stack in profit with
+      // every stop ratcheted to breakeven or better.
+      return profit > 0.0;
+     }
+   return false;
+  }
+
 //+------------------------------------------------------------------+
 //| Entry with full pre-order checks. Any check fails => no order.  |
 //+------------------------------------------------------------------+
-bool TryEntry(const bool isLong)
+// riskPercentOverride >= 0 replaces InpRiskPerEntryPercent (pyramid
+// tranches pass total-stack-risk x share). The sizing multiplier and all
+// pre-order checks apply either way.
+bool TryEntry(const bool isLong, const double riskPercentOverride = -1.0,
+              const bool isPyramid = false, const int pyramidStage = -1)
   {
    g_diagTry++;
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -527,7 +740,11 @@ bool TryEntry(const bool isLong)
 
    bool isCore = !HasCorePosition();
    double slDist = atr * (isCore ? InpCoreSlAtrMult : InpScalpSlAtrMult);
-   double tpDist = slDist * (isCore ? InpCoreTpR : InpScalpTpR);
+   // Non-current exit modes run without a fixed TP (trail/channel/partial
+   // exits instead). The reference target still drives the cost gate, so
+   // TP=0 never weakens the spread check.
+   double referenceTpDist = slDist * (isCore ? InpCoreTpR : InpScalpTpR);
+   double tpDist = (InpExitMode == EXIT_CURRENT) ? referenceTpDist : 0.0;
 
    MqlTick tick;
    if(!SymbolInfoTick(_Symbol, tick))
@@ -537,10 +754,11 @@ bool TryEntry(const bool isLong)
    if(spreadPoints > InpMaxSpreadPoints)
       return false;
    // Cost gate: target must be a multiple of round-trip spread distance.
-   if(tpDist < InpMinTargetCostMultiple * spreadPoints * point)
+   if(referenceTpDist < InpMinTargetCostMultiple * spreadPoints * point)
       return false;
    long stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
-   if(slDist < stopsLevel * point || tpDist < stopsLevel * point)
+   if(slDist < stopsLevel * point ||
+      (tpDist > 0.0 && tpDist < stopsLevel * point))
       return false;
 
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -548,7 +766,11 @@ bool TryEntry(const bool isLong)
    if(tickSize <= 0.0 || tickValue <= 0.0)
       return false;
 
-   double riskMoney = equity * InpRiskPerEntryPercent / 100.0 * StreakMultiplier();
+   double riskPercent = (riskPercentOverride >= 0.0)
+                        ? riskPercentOverride : InpRiskPerEntryPercent;
+   double riskMoney = equity * riskPercent / 100.0 * SizingMultiplier();
+   if(riskMoney <= 0.0)
+      return false;
    double lossPerLot = slDist / tickSize * tickValue;
    double lots = NormalizeLotsDown(riskMoney / lossPerLot);
    double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
@@ -571,7 +793,9 @@ bool TryEntry(const bool isLong)
    double price = isLong ? tick.ask : tick.bid;
    int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
    double sl = NormalizeDouble(isLong ? price - slDist : price + slDist, digits);
-   double tp = NormalizeDouble(isLong ? price + tpDist : price - tpDist, digits);
+   double tp = (tpDist > 0.0)
+               ? NormalizeDouble(isLong ? price + tpDist : price - tpDist, digits)
+               : 0.0;
 
    double newMargin = 0.0;
    if(!OrderCalcMargin(orderType, _Symbol, lots, price, newMargin))
@@ -602,7 +826,8 @@ bool TryEntry(const bool isLong)
    req.tp = tp;
    req.deviation = 10;
    req.magic = InpMagic;
-   req.comment = isCore ? "sleeve-core" : "sleeve-scalp";
+   req.comment = isPyramid ? StringFormat("sleeve-pyr%d", pyramidStage)
+                           : (isCore ? "sleeve-core" : "sleeve-scalp");
    if(!OrderCheck(req, chk) || chk.retcode != 0)
       return false;
 
@@ -630,7 +855,13 @@ bool TryEntry(const bool isLong)
         }
      }
    if(newest != 0)
-      AddMeta(newest, isCore, slDist);
+      AddMeta(newest, isCore, slDist, isPyramid, pyramidStage);
+   if(isPyramid)
+     {
+      g_pyramidAnchorPrice = price;
+      g_pyramidAnchorAtr = atr;
+      g_pyramidStage = pyramidStage + 1;
+     }
    g_diagTryOk++;
    g_attempts++;
    g_entriesToday++;
@@ -752,6 +983,17 @@ void ManagePositions()
    int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
    double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
 
+   // Donchian exit closes the whole stack on a channel break. The
+   // episode itself still ends on trend/window invalidation or a risk
+   // halt; pure pyramid modes do not re-enter inside the same episode.
+   if(InpExitMode == EXIT_DONCHIAN && g_state != STATE_FLAT &&
+      OwnPositionCount() > 0 &&
+      DonchianExitTriggered(g_state == STATE_LONG))
+     {
+      CloseAllOwn("donchian channel exit");
+      return;
+     }
+
    PruneMeta();
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
@@ -781,6 +1023,68 @@ void ManagePositions()
       double rNow = profitDist / riskDist;
       if(rNow > g_meta[mi].mfeR) g_meta[mi].mfeR = rNow;
       if(rNow < g_meta[mi].maeR) g_meta[mi].maeR = rNow;
+
+      if(InpExitMode != EXIT_CURRENT)
+        {
+         double be = NormalizeDouble(isLong ? entry + 2 * point
+                                            : entry - 2 * point, digits);
+         double curPrice = isLong ? tick.bid : tick.ask;
+         long freeze = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+         long stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+         double minStopDist = MathMax((double)freeze, (double)stopsLevel) * point;
+         if(InpExitMode == EXIT_SHARED_ATR)
+           {
+            // Shared staged trail: ATR trail for every tranche, with a
+            // breakeven floor once price is 1 ATR in profit. No partials.
+            if(profitDist > 0.0)
+              {
+               double trail = atr * InpTrailAtrMult;
+               double candidate = isLong ? tick.bid - trail : tick.ask + trail;
+               if(profitDist >= atr)
+                  candidate = isLong ? MathMax(candidate, be)
+                                     : MathMin(candidate, be);
+               candidate = NormalizeDouble(candidate, digits);
+               if(MathAbs(curPrice - candidate) > minStopDist &&
+                  ((isLong && candidate > sl) ||
+                   (!isLong && (sl == 0.0 || candidate < sl))))
+                  g_trade.PositionModify(ticket, candidate, tp);
+              }
+            continue;
+           }
+         if(InpExitMode == EXIT_DONCHIAN)
+           {
+            // Channel break (above) is the exit; ratchet to breakeven
+            // at 1R so later pyramid adds can require locked stops.
+            if(profitDist >= riskDist &&
+               MathAbs(curPrice - be) > minStopDist &&
+               ((isLong && be > sl) || (!isLong && (sl == 0.0 || be < sl))))
+               g_trade.PositionModify(ticket, be, tp);
+            continue;
+           }
+         // EXIT_CORE_RUNNER: scale out half (non-core at 1R, core at
+         // 2R), then run the remainder on a breakeven-floored ATR trail.
+         double partialAt = g_meta[mi].isCore ? 2.0 * riskDist : riskDist;
+         if(!g_meta[mi].partialDone && profitDist >= partialAt)
+           {
+            double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+            double closeVol = NormalizeLotsDown(volume * 0.5);
+            if(closeVol >= minLot && volume - closeVol >= minLot)
+               g_trade.PositionClosePartial(ticket, closeVol);
+            g_meta[mi].partialDone = true;
+           }
+         if(profitDist >= riskDist)
+           {
+            double trail = atr * InpTrailAtrMult;
+            double candidate = isLong ? MathMax(be, tick.bid - trail)
+                                      : MathMin(be, tick.ask + trail);
+            candidate = NormalizeDouble(candidate, digits);
+            if(MathAbs(curPrice - candidate) > minStopDist &&
+               ((isLong && candidate > sl) ||
+                (!isLong && (sl == 0.0 || candidate < sl))))
+               g_trade.PositionModify(ticket, candidate, tp);
+           }
+         continue;
+        }
 
       // Scalp: bank half at 1R, move stop to breakeven.
       if(!g_meta[mi].isCore && !g_meta[mi].partialDone && profitDist >= riskDist)
@@ -977,10 +1281,21 @@ int OnInit()
    g_atrHandle = iATR(_Symbol, InpSignalTimeframe, InpAtrPeriod);
    if(g_atrHandle == INVALID_HANDLE)
       return INIT_FAILED;
+   if(InpPyramidMode != PYR_CURRENT && InpPyramidTotalRiskPercent <= 0.0)
+     {
+      Print("Pyramid total risk must be positive; refusing to start.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetTypeFillingBySymbol(_Symbol);
    g_trade.SetDeviationInPoints(10);
-   Print("SleeveEA v1 initialised. Conditions are not logged.");
+   PrintFormat("SleeveEA v1 initialised. pyramid=%d exit=%d sizing=%d rider=%s. Conditions are not logged.",
+               (int)InpPyramidMode, (int)InpExitMode, (int)InpSizingMode,
+               InpRiderMode ? "true" : "false");
+   if(InpRiderMode && (InpPyramidMode != PYR_CURRENT ||
+                       InpExitMode != EXIT_CURRENT ||
+                       InpSizingMode != SIZE_ANTI_MARTINGALE))
+      Print("WARNING: rider mode ignores pyramid/exit/sizing benchmark modes.");
    return INIT_SUCCEEDED;
   }
 
@@ -1165,7 +1480,15 @@ void OnTick()
          g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
          g_episodePeakEquity = g_episodeStartEquity;
          g_attempts = 0;
-         if(!TryEntry(true))
+         g_pyramidStage = 0;
+         g_pyramidAnchorPrice = 0.0;
+         g_pyramidAnchorAtr = 0.0;
+         bool okLong = (InpPyramidMode == PYR_CURRENT)
+                       ? TryEntry(true)
+                       : TryEntry(true,
+                                  InpPyramidTotalRiskPercent * PyramidShare(0),
+                                  true, 0);
+         if(!okLong)
             g_state = STATE_FLAT;
         }
       else if(trendShort && EvalGroup(g_entryShort))
@@ -1175,7 +1498,15 @@ void OnTick()
          g_episodeStartEquity = AccountInfoDouble(ACCOUNT_EQUITY);
          g_episodePeakEquity = g_episodeStartEquity;
          g_attempts = 0;
-         if(!TryEntry(false))
+         g_pyramidStage = 0;
+         g_pyramidAnchorPrice = 0.0;
+         g_pyramidAnchorAtr = 0.0;
+         bool okShort = (InpPyramidMode == PYR_CURRENT)
+                        ? TryEntry(false)
+                        : TryEntry(false,
+                                   InpPyramidTotalRiskPercent * PyramidShare(0),
+                                   true, 0);
+         if(!okShort)
             g_state = STATE_FLAT;
         }
       return;
@@ -1184,9 +1515,29 @@ void OnTick()
    // Inside an episode: keep harvesting pullbacks while trend holds.
    if(g_attempts >= InpMaxAttemptsPerEpisode)
       return;
-   if(g_state == STATE_LONG && trendLong && EvalGroup(g_entryLong))
+   bool episodeLong = (g_state == STATE_LONG);
+   if(episodeLong ? !trendLong : !trendShort)
+      return;
+   if(InpPyramidMode != PYR_CURRENT)
+     {
+      if(g_pyramidStage < 3)
+        {
+         // Stack incomplete: adds only on confirmation, no pullback
+         // entries diluting the shape being benchmarked.
+         if(g_pyramidStage >= 1 && PyramidAddConfirmed(episodeLong))
+            TryEntry(episodeLong,
+                     InpPyramidTotalRiskPercent *
+                     PyramidShare(g_pyramidStage),
+                     true, g_pyramidStage);
+         return;
+        }
+      if(InpPyramidMode != PYR_HYBRID)
+         return;   // one stack per episode in the pure pyramid modes
+      // Hybrid: stack complete, fall through to scalp harvesting.
+     }
+   if(episodeLong && EvalGroup(g_entryLong))
       TryEntry(true);
-   else if(g_state == STATE_SHORT && trendShort && EvalGroup(g_entryShort))
+   else if(!episodeLong && EvalGroup(g_entryShort))
       TryEntry(false);
   }
 //+------------------------------------------------------------------+

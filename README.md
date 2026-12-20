@@ -89,3 +89,16 @@ free-margin buffer, effective-leverage cap ~5x). Live trading off by
 default. Intended for an isolated sleeve account; main book shares no
 margin with it. Design rationale: `docs/compounding-design.md`;
 income scenarios: `docs/expected-income.md`.
+
+Strategy benchmark: pyramid shape (current / 50-30-20 / equal breakout /
+accelerating probe / hybrid), exit profile (current / shared ATR trail /
+Donchian channel / core+runner) and sizing rule (fixed / anti-martingale /
+strong anti-martingale / fractional Kelly) are orthogonal inputs —
+80 combinations, defaults unchanged. Pushing to the dedicated
+`muse/access-check` branch (dedicated Muse benchmark branch) runs the 9 named presets automatically;
+`benchmark_set=full` dispatch runs all 80. Presets, defaults and EA
+input overrides live in `tools/benchmark-matrix.json` (config-driven
+workflow: pasted once, then daily changes are config/EA edits only).
+Matrix, fairness rules and
+exclusions (options ladder, simultaneous multi-pair relay):
+`docs/strategy-benchmark-matrix.md`.

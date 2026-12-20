@@ -1,0 +1,110 @@
+{
+    "_comment": "Benchmark configuration. This file is the daily-edit surface: presets, defaults, full-matrix axes and EA input overrides live here so .github/workflows/mt5-backtest.yml never needs editing for strategy changes. NEVER put condition strings, bullish/bearish windows or any secret in this file; those stay in GitHub secrets. See docs/strategy-benchmark-matrix.md.",
+    "defaults": {
+        "commission_per_lot_side": 3.5,
+        "deposit": 10000,
+        "end": "2024-02-08",
+        "evaluate_every_tick": true,
+        "execution_delay_ms": 100,
+        "leverage": 40,
+        "random_seed": 1,
+        "start": "2024-01-08",
+        "swap_long_points": "auto",
+        "swap_short_points": "auto",
+        "symbol": "AUDUSD",
+        "window_mode": "actual"
+    },
+    "ea_inputs": {
+        "InpBreakoutBars": 20,
+        "InpDonchianExitBars": 20,
+        "InpKellyFraction": 0.1,
+        "InpPyramidAddAtrStep": 1.0,
+        "InpPyramidTotalRiskPercent": 2.25
+    },
+    "full_axes": {
+        "exit_mode": [
+            "current",
+            "shared_atr_trail",
+            "donchian_channel",
+            "core_runner"
+        ],
+        "pyramid_mode": [
+            "current",
+            "decreasing_50_30_20",
+            "equal_breakout",
+            "accelerating_probe",
+            "hybrid"
+        ],
+        "sizing_mode": [
+            "fixed",
+            "anti_martingale",
+            "anti_martingale_strong",
+            "fractional_kelly"
+        ]
+    },
+    "presets": [
+        {
+            "exit_mode": "current",
+            "name": "baseline",
+            "pyramid_mode": "current",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "shared_atr_trail",
+            "name": "decreasing-50-30-20",
+            "pyramid_mode": "decreasing_50_30_20",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "donchian_channel",
+            "name": "equal-breakout",
+            "pyramid_mode": "equal_breakout",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "shared_atr_trail",
+            "name": "accelerating-probe",
+            "pyramid_mode": "accelerating_probe",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "core_runner",
+            "name": "core-runner",
+            "pyramid_mode": "current",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "current",
+            "name": "anti-martingale-strong",
+            "pyramid_mode": "current",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale_strong"
+        },
+        {
+            "exit_mode": "current",
+            "name": "fractional-kelly",
+            "pyramid_mode": "current",
+            "rider_mode": false,
+            "sizing_mode": "fractional_kelly"
+        },
+        {
+            "exit_mode": "core_runner",
+            "name": "hybrid-core-runner",
+            "pyramid_mode": "hybrid",
+            "rider_mode": false,
+            "sizing_mode": "anti_martingale"
+        },
+        {
+            "exit_mode": "current",
+            "name": "rider-trailing-atr",
+            "pyramid_mode": "current",
+            "rider_mode": true,
+            "sizing_mode": "anti_martingale"
+        }
+    ]
+}
