@@ -183,7 +183,7 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 20
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     # Per ref + combination: matrix jobs run in parallel, repeat pushes
     # queue per combination instead of cancelling a running benchmark.
