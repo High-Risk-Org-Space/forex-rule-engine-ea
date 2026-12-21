@@ -124,7 +124,11 @@ def load_config(path):
         if name in seen:
             fail(f"duplicate preset name {name!r}")
         seen.add(name)
-        validate_modes(preset, f"preset {name}")
+        expert = preset.get("expert", "SleeveEA")
+        if expert not in ("SleeveEA", "HourlyReaEA"):
+            fail(f"preset {name}: expert must be SleeveEA or HourlyReaEA")
+        if expert == "SleeveEA":
+            validate_modes(preset, f"preset {name}")
         validate_ea_inputs(preset.get("ea_inputs", {}), f"preset {name}")
     axes = cfg.get("full_axes", {})
     for field, allowed in (("pyramid_mode", PYRAMID_MODES),
@@ -137,10 +141,11 @@ def load_config(path):
     return cfg, defaults, global_inputs
 
 
-def make_combo(name, pyramid, exit_, sizing, rider, ea_inputs):
-    return {"name": name, "pyramid_mode": pyramid, "exit_mode": exit_,
-            "sizing_mode": sizing, "rider_mode": bool(rider),
-            "ea_inputs": ea_inputs}
+def make_combo(name, pyramid, exit_, sizing, rider, ea_inputs,
+               expert="SleeveEA"):
+    return {"name": name, "expert": expert, "pyramid_mode": pyramid,
+            "exit_mode": exit_, "sizing_mode": sizing,
+            "rider_mode": bool(rider), "ea_inputs": ea_inputs}
 
 
 def cmd_matrix(args):
@@ -158,12 +163,16 @@ def cmd_matrix(args):
     elif bench_set == "presets":
         combos = []
         for preset in cfg["presets"]:
-            merged = dict(global_inputs)
+            expert = preset.get("expert", "SleeveEA")
+            # Global ea_inputs are SleeveEA inputs; other experts take
+            # only their own preset ea_inputs.
+            merged = dict(global_inputs) if expert == "SleeveEA" else {}
             merged.update(preset.get("ea_inputs", {}))
             combos.append(make_combo(
-                preset["name"], preset["pyramid_mode"],
-                preset["exit_mode"], preset["sizing_mode"],
-                preset.get("rider_mode", False), merged))
+                preset["name"], preset.get("pyramid_mode", "current"),
+                preset.get("exit_mode", "current"),
+                preset.get("sizing_mode", "fixed"),
+                preset.get("rider_mode", False), merged, expert))
     elif bench_set == "single":
         single = {"pyramid_mode": args.single_pyramid,
                   "exit_mode": args.single_exit,

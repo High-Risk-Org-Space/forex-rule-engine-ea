@@ -206,6 +206,7 @@ jobs:
       SWAP_LONG_POINTS: ${{ github.event_name == 'workflow_dispatch' && inputs.swap_long_points || fromJson(needs.setup.outputs.defaults).swap_long_points }}
       SWAP_SHORT_POINTS: ${{ github.event_name == 'workflow_dispatch' && inputs.swap_short_points || fromJson(needs.setup.outputs.defaults).swap_short_points }}
       BENCH_NAME: ${{ matrix.name }}
+      EXPERT: ${{ matrix.expert }}
       PYRAMID_MODE: ${{ matrix.pyramid_mode }}
       EXIT_MODE: ${{ matrix.exit_mode }}
       SIZING_MODE: ${{ matrix.sizing_mode }}
@@ -287,7 +288,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "C:\MT5\MQL5\Scripts" | Out-Null
-          foreach ($item in @(@("Experts","SleeveEA"), @("Scripts","ImportDukascopy"))) {
+          foreach ($item in @(@("Experts","SleeveEA"), @("Experts","HourlyReaEA"), @("Scripts","ImportDukascopy"))) {
             $dir, $name = $item
             Copy-Item "MQL5\$dir\$name.mq5" "C:\MT5\MQL5\$dir\$name.mq5" -Force
             $log = "C:\MT5\compile-$name.log"
@@ -385,7 +386,7 @@ jobs:
           # Generic EA inputs: workflow base values merged with the
           # combination's config overrides (validated Inp* scalars;
           # future input names need no workflow change).
-          $baseInputs = @{
+          $baseInputs = if ($env:EXPERT -ne "SleeveEA") { @{} } else { @{
             InpConditionsFile = "conditions.txt"
             InpEnableLiveTrading = $false
             InpEvaluateEveryTick = ($env:EVALUATE_EVERY_TICK -eq "true")
@@ -394,7 +395,7 @@ jobs:
             InpPyramidMode = $pyramidMode
             InpExitMode = $exitMode
             InpSizingMode = $sizingMode
-          } | ConvertTo-Json -Compress
+          } } | ConvertTo-Json -Compress
           $testerInputLines = python tools/benchmark_matrix.py tester-inputs `
             --base-json $baseInputs --override-json $env:COMBO_EA_INPUTS
           if ($LASTEXITCODE -ne 0) { throw "tester input generation failed" }
@@ -405,7 +406,7 @@ jobs:
           Server=$server
           $passwordLine
           [Tester]
-          Expert=SleeveEA
+          Expert=$env:EXPERT
           Symbol=$custom
           Period=M15
           Model=4
