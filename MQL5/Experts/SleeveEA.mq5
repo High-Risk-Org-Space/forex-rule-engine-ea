@@ -985,7 +985,7 @@ void ManagePositions()
 
    // Donchian exit closes the whole stack on a channel break. The
    // episode itself still ends on trend/window invalidation or a risk
-   // halt; pure pyramid modes do not re-enter inside the same episode.
+   // halt; a flat pyramid stack re-enters on the next entry signal.
    if(InpExitMode == EXIT_DONCHIAN && g_state != STATE_FLAT &&
       OwnPositionCount() > 0 &&
       DonchianExitTriggered(g_state == STATE_LONG))
@@ -1520,6 +1520,21 @@ void OnTick()
       return;
    if(InpPyramidMode != PYR_CURRENT)
      {
+      if(OwnPositionCount() == 0)
+        {
+         // Stack stopped out (or completed and exited) while the trend
+         // episode is still valid: start a fresh stack on the next entry
+         // signal instead of staying dead for the rest of the episode.
+         // Attempts/cooldown/session gates above still bound re-entry.
+         g_pyramidStage = 0;
+         g_pyramidAnchorPrice = 0.0;
+         g_pyramidAnchorAtr = 0.0;
+         if(episodeLong ? EvalGroup(g_entryLong) : EvalGroup(g_entryShort))
+            TryEntry(episodeLong,
+                     InpPyramidTotalRiskPercent * PyramidShare(0),
+                     true, 0);
+         return;
+        }
       if(g_pyramidStage < 3)
         {
          // Stack incomplete: adds only on confirmation, no pullback
@@ -1532,7 +1547,7 @@ void OnTick()
          return;
         }
       if(InpPyramidMode != PYR_HYBRID)
-         return;   // one stack per episode in the pure pyramid modes
+         return;   // one live stack at a time in the pure pyramid modes
       // Hybrid: stack complete, fall through to scalp harvesting.
      }
    if(episodeLong && EvalGroup(g_entryLong))
