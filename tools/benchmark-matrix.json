@@ -128,8 +128,7 @@
     "InpVariant": 1,
     "InpBBDeviation": 2.5,
     "InpGuardedStepPips": 35,
-    "InpOrderLimit": 3,
-    "InpTradeTF": 16385
+    "InpOrderLimit": 3
    }
   }
  ]
