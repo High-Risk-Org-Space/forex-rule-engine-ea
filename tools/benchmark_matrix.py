@@ -160,10 +160,12 @@ def cmd_matrix(args):
                   for p in axes["pyramid_mode"]
                   for e in axes["exit_mode"]
                   for s in axes["sizing_mode"]]
-    elif bench_set == "presets":
+    elif bench_set in ("presets", "mr"):
         combos = []
         for preset in cfg["presets"]:
             expert = preset.get("expert", "SleeveEA")
+            if bench_set == "mr" and expert != "HourlyReaEA":
+                continue
             # Global ea_inputs are SleeveEA inputs; other experts take
             # only their own preset ea_inputs.
             merged = dict(global_inputs) if expert == "SleeveEA" else {}
@@ -189,7 +191,7 @@ def cmd_matrix(args):
                              single["exit_mode"], single["sizing_mode"],
                              single["rider_mode"], merged)]
     else:
-        fail(f"benchmark_set must be single/presets/full, got {bench_set!r}")
+        fail(f"benchmark_set must be single/presets/full/mr, got {bench_set!r}")
     print(f"benchmark_set={bench_set} combinations={len(combos)}")
     lines = ["matrix=" + json.dumps({"include": combos}),
              "defaults=" + json.dumps(defaults)]

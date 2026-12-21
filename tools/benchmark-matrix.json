@@ -120,6 +120,17 @@
    "ea_inputs": {
     "InpVariant": 1
    }
+  },
+  {
+   "name": "mr-guarded-slow",
+   "expert": "HourlyReaEA",
+   "ea_inputs": {
+    "InpVariant": 1,
+    "InpBBDeviation": 2.5,
+    "InpGuardedStepPips": 35,
+    "InpOrderLimit": 3,
+    "InpTradeTF": 16385
+   }
   }
  ]
 }
