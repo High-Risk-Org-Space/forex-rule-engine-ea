@@ -386,16 +386,20 @@ jobs:
           # Generic EA inputs: workflow base values merged with the
           # combination's config overrides (validated Inp* scalars;
           # future input names need no workflow change).
-          $baseInputs = if ($env:EXPERT -ne "SleeveEA") { @{} } else { @{
-            InpConditionsFile = "conditions.txt"
-            InpEnableLiveTrading = $false
-            InpEvaluateEveryTick = ($env:EVALUATE_EVERY_TICK -eq "true")
-            InpCommissionPerLotPerSide = [double]$env:COMMISSION_PER_LOT_SIDE
-            InpRiderMode = ($env:RIDER_MODE -eq "true")
-            InpPyramidMode = $pyramidMode
-            InpExitMode = $exitMode
-            InpSizingMode = $sizingMode
-          } } | ConvertTo-Json -Compress
+          $baseInputTable = @{}
+          if ($env:EXPERT -eq "SleeveEA") {
+            $baseInputTable = @{
+              InpConditionsFile = "conditions.txt"
+              InpEnableLiveTrading = $false
+              InpEvaluateEveryTick = ($env:EVALUATE_EVERY_TICK -eq "true")
+              InpCommissionPerLotPerSide = [double]$env:COMMISSION_PER_LOT_SIDE
+              InpRiderMode = ($env:RIDER_MODE -eq "true")
+              InpPyramidMode = $pyramidMode
+              InpExitMode = $exitMode
+              InpSizingMode = $sizingMode
+            }
+          }
+          $baseInputs = $baseInputTable | ConvertTo-Json -Compress
           $testerInputLines = python tools/benchmark_matrix.py tester-inputs `
             --base-json $baseInputs --override-json $env:COMBO_EA_INPUTS
           if ($LASTEXITCODE -ne 0) { throw "tester input generation failed" }
