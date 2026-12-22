@@ -976,7 +976,6 @@ bool TryRiderEntry(const bool isLong, const double leverageChunk)
          lots = capLots;
       if(lots < minLot)
          return false;
-      actualRisk = lossPerLot * lots;
      }
 
    double newMargin = 0.0;
