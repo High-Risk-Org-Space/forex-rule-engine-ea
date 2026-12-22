@@ -76,7 +76,8 @@ enum SizingMode
    SIZE_FIXED = 0,                 // flat risk % every entry
    SIZE_ANTI_MARTINGALE = 1,       // current mild streak multiplier
    SIZE_ANTI_MARTINGALE_STRONG = 2,// 1x -> 1.5x -> 2x, reset on loss
-   SIZE_FRACTIONAL_KELLY = 3       // capped fractional-Kelly risk %
+   SIZE_FRACTIONAL_KELLY = 3,      // capped fractional-Kelly risk %
+   SIZE_AGGRESSIVE_LADDER = 4      // 2% base, 3-4% win streak, cut on losses
   };
 input PyramidMode InpPyramidMode = PYR_CURRENT;
 input ExitMode    InpExitMode    = EXIT_CURRENT;
@@ -95,6 +96,10 @@ input double InpKellyWinRate       = 0.55;
 input double InpKellyPayoff        = 1.2;   // avg win / avg loss in R
 input double InpKellyFraction      = 0.10;  // tenth-Kelly: estimation error
 input double InpKellyMaxMultiplier = 2.0;
+// Aggressive ladder target risk % of equity per entry/stack by streak:
+// 2% base, 3% after 1 win, 4% after 2+ wins, 1% after 1 loss,
+// 0.5% after 2+ losses. Effective risk capped below.
+input double InpAggressiveMaxRiskPercent = 4.5;
 
 //--- aggressive sleeve risk profile (sleeve-level, not portfolio-level)
 input double InpRiskPerEntryPercent   = 0.75;  // % of sleeve equity per entry
@@ -576,6 +581,17 @@ double SizingMultiplier()
          return 1.5;
       return 1.0;
      }
+   if(InpSizingMode == SIZE_AGGRESSIVE_LADDER)
+     {
+      if(InpRiskPerEntryPercent <= 0.0)
+         return 0.0;
+      double target = 2.0;
+      if(g_lossStreak >= 2)      target = 0.5;
+      else if(g_lossStreak == 1) target = 1.0;
+      else if(g_winStreak >= 2)  target = 4.0;
+      else if(g_winStreak == 1)  target = 3.0;
+      return target / InpRiskPerEntryPercent;
+     }
    if(InpSizingMode == SIZE_FRACTIONAL_KELLY)
      {
       if(InpRiskPerEntryPercent <= 0.0 || InpKellyPayoff <= 0.0)
@@ -768,7 +784,11 @@ bool TryEntry(const bool isLong, const double riskPercentOverride = -1.0,
 
    double riskPercent = (riskPercentOverride >= 0.0)
                         ? riskPercentOverride : InpRiskPerEntryPercent;
-   double riskMoney = equity * riskPercent / 100.0 * SizingMultiplier();
+   double effectiveRiskPercent = riskPercent * SizingMultiplier();
+   if(InpSizingMode == SIZE_AGGRESSIVE_LADDER)
+      effectiveRiskPercent = MathMin(effectiveRiskPercent,
+                                     InpAggressiveMaxRiskPercent);
+   double riskMoney = equity * effectiveRiskPercent / 100.0;
    if(riskMoney <= 0.0)
       return false;
    double lossPerLot = slDist / tickSize * tickValue;

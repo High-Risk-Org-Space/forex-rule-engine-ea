@@ -94,7 +94,7 @@ on:
       sizing_mode:
         description: "Position sizing rule"
         type: choice
-        options: [fixed, anti_martingale, anti_martingale_strong, fractional_kelly]
+        options: [fixed, anti_martingale, anti_martingale_strong, fractional_kelly, aggressive_ladder]
         default: anti_martingale
         required: true
       pyramid_total_risk_percent:
@@ -381,7 +381,7 @@ jobs:
           # Benchmark mode choices -> SleeveEA enum values (integer tester inputs).
           $pyramidMode = @{ current=0; decreasing_50_30_20=1; equal_breakout=2; accelerating_probe=3; hybrid=4 }[$env:PYRAMID_MODE]
           $exitMode = @{ current=0; shared_atr_trail=1; donchian_channel=2; core_runner=3 }[$env:EXIT_MODE]
-          $sizingMode = @{ fixed=0; anti_martingale=1; anti_martingale_strong=2; fractional_kelly=3 }[$env:SIZING_MODE]
+          $sizingMode = @{ fixed=0; anti_martingale=1; anti_martingale_strong=2; fractional_kelly=3; aggressive_ladder=4 }[$env:SIZING_MODE]
           Write-Host "Benchmark $env:BENCH_NAME modes: pyramid=$env:PYRAMID_MODE($pyramidMode) exit=$env:EXIT_MODE($exitMode) sizing=$env:SIZING_MODE($sizingMode) rider=$env:RIDER_MODE window=$env:WINDOW_MODE"
           # Generic EA inputs: workflow base values merged with the
           # combination's config overrides (validated Inp* scalars;

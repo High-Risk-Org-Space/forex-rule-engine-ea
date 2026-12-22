@@ -35,7 +35,7 @@ PYRAMID_MODES = ["current", "decreasing_50_30_20", "equal_breakout",
 EXIT_MODES = ["current", "shared_atr_trail", "donchian_channel",
               "core_runner"]
 SIZING_MODES = ["fixed", "anti_martingale", "anti_martingale_strong",
-                "fractional_kelly"]
+                "fractional_kelly", "aggressive_ladder"]
 
 DEFAULT_KEYS = {
     "symbol": str, "start": str, "end": str, "deposit": (int, float),

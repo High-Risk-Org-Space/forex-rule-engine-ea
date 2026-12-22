@@ -130,6 +130,18 @@
     "InpGuardedStepPips": 35,
     "InpOrderLimit": 3
    }
+  },
+  {
+   "name": "aggressive-core-runner",
+   "pyramid_mode": "current",
+   "exit_mode": "core_runner",
+   "sizing_mode": "aggressive_ladder"
+  },
+  {
+   "name": "aggressive-probe-core-runner",
+   "pyramid_mode": "accelerating_probe",
+   "exit_mode": "core_runner",
+   "sizing_mode": "aggressive_ladder"
   }
  ]
 }
