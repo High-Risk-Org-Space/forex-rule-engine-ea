@@ -142,6 +142,19 @@
    "pyramid_mode": "accelerating_probe",
    "exit_mode": "core_runner",
    "sizing_mode": "aggressive_ladder"
+  },
+  {
+   "name": "bias-scalp-proxy",
+   "pyramid_mode": "current",
+   "exit_mode": "core_runner",
+   "sizing_mode": "aggressive_ladder",
+   "ea_inputs": {
+    "InpSessionStartHour": 0,
+    "InpSessionEndHour": 24,
+    "InpEntryCooldownMinutes": 5,
+    "InpMaxEntriesPerDay": 30,
+    "InpDailyLossHaltPercent": 6.0
+   }
   }
  ]
 }

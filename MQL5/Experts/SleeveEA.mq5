@@ -137,6 +137,14 @@ input string InpConditionsFile        = "";  // e.g. conditions.txt in MQL5/File
 // (secrets in CI); never logged.
 input string InpBullishWindows        = "";
 input string InpBearishWindows        = "";
+// Manual directional bias: the user states the trend call, the EA does
+// all short-term execution (pullback entries, pyramiding, exits, risk).
+// +1 long only, -1 short only, 0 = off (windows/conditions decide).
+// Overrides windows and trend conditions while active. Bias expires
+// InpBiasValidHours after EA start/restart (0 = until changed); on
+// expiry the episode closes and no new entries open.
+input int    InpManualBias            = 0;
+input double InpBiasValidHours        = 0.0;
 
 struct Condition
   {
@@ -191,6 +199,7 @@ PosMeta      g_meta[];
 CTrade       g_trade;
 int          g_atrHandle = INVALID_HANDLE;
 datetime     g_lastBarTime = 0;
+datetime     g_biasStartTime = 0;
 EpisodeState g_state = STATE_FLAT;
 double       g_episodeStartEquity = 0.0;
 double       g_episodePeakEquity  = 0.0;
@@ -1273,6 +1282,7 @@ bool LoadConditionsFile(string &trendLong, string &trendShort,
 //+------------------------------------------------------------------+
 int OnInit()
   {
+   g_biasStartTime = TimeCurrent();
    string trendLong = InpTrendLong, trendShort = InpTrendShort;
    string entryLong = InpEntryLong, entryShort = InpEntryShort;
    string bullishWindows = InpBullishWindows;
@@ -1425,6 +1435,16 @@ void OnTick()
      {
       trendLong = EvalGroup(g_trendLong);
       trendShort = EvalGroup(g_trendShort);
+     }
+
+   // Manual bias overrides every other trend source while active.
+   if(InpManualBias != 0)
+     {
+      bool biasLive = (InpBiasValidHours <= 0.0 ||
+                       TimeCurrent() - g_biasStartTime <
+                          (datetime)(InpBiasValidHours * 3600.0));
+      trendLong  = biasLive && InpManualBias > 0;
+      trendShort = biasLive && InpManualBias < 0;
      }
 
    // Trend invalidation ends the episode, whatever is open.

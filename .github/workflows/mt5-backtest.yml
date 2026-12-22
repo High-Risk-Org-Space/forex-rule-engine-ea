@@ -71,7 +71,7 @@ on:
       benchmark_set:
         description: "single = modes below; presets = named strategies; full = all 80 combinations"
         type: choice
-        options: [single, presets, full, mr]
+        options: [single, presets, full, mr, aggressive]
         default: single
         required: true
       rider_mode:
