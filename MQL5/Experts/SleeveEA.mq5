@@ -826,6 +826,34 @@ bool TryEntry(const bool isLong, const double riskPercentOverride = -1.0,
                ? NormalizeDouble(isLong ? price + tpDist : price - tpDist, digits)
                : 0.0;
 
+   // Aggressive ladder: clamp lots to the margin/leverage caps instead
+   // of rejecting outright. At 2-4% risk with a tight ATR stop the
+   // effective-leverage cap otherwise rejects every entry (0 deals).
+   if(InpSizingMode == SIZE_AGGRESSIVE_LADDER)
+     {
+      double marginPerLot = 0.0;
+      if(!OrderCalcMargin(orderType, _Symbol, 1.0, price, marginPerLot) ||
+         marginPerLot <= 0.0)
+         return false;
+      double maxMarginAfter = equity * InpMaxMarginUsePercent / 100.0;
+      long lev = AccountInfoInteger(ACCOUNT_LEVERAGE);
+      if(lev > 0)
+         maxMarginAfter = MathMin(maxMarginAfter,
+                                  InpMaxEffectiveLeverage * equity / lev);
+      double freeCap = AccountInfoDouble(ACCOUNT_MARGIN_FREE) -
+                       equity * InpMinFreeMarginPercent / 100.0;
+      double room = MathMin(maxMarginAfter -
+                            AccountInfoDouble(ACCOUNT_MARGIN), freeCap);
+      if(room <= 0.0)
+         return false;
+      double capLots = NormalizeLotsDown(room / marginPerLot);
+      if(capLots < lots)
+         lots = capLots;
+      if(lots < minLot)
+         return false;
+      actualRisk = lossPerLot * lots;
+     }
+
    double newMargin = 0.0;
    if(!OrderCalcMargin(orderType, _Symbol, lots, price, newMargin))
       return false;
@@ -923,6 +951,34 @@ bool TryRiderEntry(const bool isLong, const double leverageChunk)
    double slDist = price * InpRiderStopPercent / 100.0;
    double sl = NormalizeDouble(isLong ? price - slDist : price + slDist, digits);
    ENUM_ORDER_TYPE orderType = isLong ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   // Aggressive ladder: clamp lots to the margin/leverage caps instead
+   // of rejecting outright. At 2-4% risk with a tight ATR stop the
+   // effective-leverage cap otherwise rejects every entry (0 deals).
+   if(InpSizingMode == SIZE_AGGRESSIVE_LADDER)
+     {
+      double marginPerLot = 0.0;
+      if(!OrderCalcMargin(orderType, _Symbol, 1.0, price, marginPerLot) ||
+         marginPerLot <= 0.0)
+         return false;
+      double maxMarginAfter = equity * InpMaxMarginUsePercent / 100.0;
+      long lev = AccountInfoInteger(ACCOUNT_LEVERAGE);
+      if(lev > 0)
+         maxMarginAfter = MathMin(maxMarginAfter,
+                                  InpMaxEffectiveLeverage * equity / lev);
+      double freeCap = AccountInfoDouble(ACCOUNT_MARGIN_FREE) -
+                       equity * InpMinFreeMarginPercent / 100.0;
+      double room = MathMin(maxMarginAfter -
+                            AccountInfoDouble(ACCOUNT_MARGIN), freeCap);
+      if(room <= 0.0)
+         return false;
+      double capLots = NormalizeLotsDown(room / marginPerLot);
+      if(capLots < lots)
+         lots = capLots;
+      if(lots < minLot)
+         return false;
+      actualRisk = lossPerLot * lots;
+     }
+
    double newMargin = 0.0;
    if(!OrderCalcMargin(orderType, _Symbol, lots, price, newMargin))
       return false;
