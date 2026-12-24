@@ -163,7 +163,8 @@
    "exit_mode": "core_runner",
    "sizing_mode": "aggressive_ladder",
    "ea_inputs": {
-    "InpManualBias": -1
+    "InpManualBias": -1,
+    "InpSignalTimeframe": 16385
    }
   },
   {
@@ -173,7 +174,8 @@
    "exit_mode": "core_runner",
    "sizing_mode": "aggressive_ladder",
    "ea_inputs": {
-    "InpManualBias": 1
+    "InpManualBias": 1,
+    "InpSignalTimeframe": 16385
    }
   }
  ]
