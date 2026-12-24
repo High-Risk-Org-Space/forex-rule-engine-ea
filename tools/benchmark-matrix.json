@@ -155,6 +155,16 @@
     "InpMaxEntriesPerDay": 30,
     "InpDailyLossHaltPercent": 6.0
    }
+  },
+  {
+   "name": "manual-bias-sell",
+   "bias_call": true,
+   "pyramid_mode": "accelerating_probe",
+   "exit_mode": "core_runner",
+   "sizing_mode": "aggressive_ladder",
+   "ea_inputs": {
+    "InpManualBias": -1
+   }
   }
  ]
 }
