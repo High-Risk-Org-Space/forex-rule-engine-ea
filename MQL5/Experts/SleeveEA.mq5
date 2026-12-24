@@ -310,7 +310,8 @@ int CreateHandle(const Condition &c)
    return INVALID_HANDLE;
   }
 
-bool ParseGroup(const string text, Condition &group[])
+bool ParseGroup(const string text, Condition &group[],
+                const ENUM_TIMEFRAMES tfOverride = PERIOD_CURRENT)
   {
    ArrayResize(group, 0);
    if(Trim(text) == "")
@@ -324,6 +325,8 @@ bool ParseGroup(const string text, Condition &group[])
       Condition c;
       if(!ParseCondition(parts[i], c))
          return false;
+      if(tfOverride != PERIOD_CURRENT)
+         c.tf = tfOverride;
       c.handle = CreateHandle(c);
       if(c.handle == INVALID_HANDLE)
          return false;
@@ -1357,8 +1360,8 @@ int OnInit()
    if((!g_useWindows &&
        (!ParseGroup(trendLong, g_trendLong) ||
         !ParseGroup(trendShort, g_trendShort))) ||
-      !ParseGroup(entryLong, g_entryLong) ||
-      !ParseGroup(entryShort, g_entryShort))
+      !ParseGroup(entryLong, g_entryLong, InpSignalTimeframe) ||
+      !ParseGroup(entryShort, g_entryShort, InpSignalTimeframe))
      {
       Print("Invalid condition set; refusing to start.");
       return INIT_PARAMETERS_INCORRECT;
