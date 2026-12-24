@@ -158,12 +158,22 @@
   },
   {
    "name": "manual-bias-sell",
-   "bias_call": true,
+   "bias_call": "sell",
    "pyramid_mode": "accelerating_probe",
    "exit_mode": "core_runner",
    "sizing_mode": "aggressive_ladder",
    "ea_inputs": {
     "InpManualBias": -1
+   }
+  },
+  {
+   "name": "manual-bias-buy",
+   "bias_call": "buy",
+   "pyramid_mode": "accelerating_probe",
+   "exit_mode": "core_runner",
+   "sizing_mode": "aggressive_ladder",
+   "ea_inputs": {
+    "InpManualBias": 1
    }
   }
  ]
