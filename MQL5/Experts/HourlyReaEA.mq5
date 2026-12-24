@@ -31,6 +31,7 @@ input int          InpStaleMinutes    = 1440;
 input int          InpGuardedStepPips = 15;
 input double       InpGuardedSlAtr    = 2.0;
 input double       InpBasketLossPct   = 2.0;       // % of equity
+input double       InpCommissionPerLotPerSide = 0.0; // simulated, tester only
 
 CTrade   g_trade;
 int      g_macdHandle = INVALID_HANDLE;
@@ -164,7 +165,7 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    int wins = 0, losses = 0, deals = 0;
-   double grossWin = 0.0, grossLoss = 0.0;
+   double grossWin = 0.0, grossLoss = 0.0, simCommission = 0.0;
    if(HistorySelect(0, TimeCurrent()))
      {
       for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
@@ -173,6 +174,8 @@ void OnDeinit(const int reason)
          if(ticket == 0 || HistoryDealGetInteger(ticket, DEAL_MAGIC) != 102)
             continue;
          deals++;
+         simCommission += HistoryDealGetDouble(ticket, DEAL_VOLUME) *
+                          InpCommissionPerLotPerSide;
          if(HistoryDealGetInteger(ticket, DEAL_ENTRY) != DEAL_ENTRY_OUT)
             continue;
          double profit = HistoryDealGetDouble(ticket, DEAL_PROFIT) +
@@ -182,9 +185,14 @@ void OnDeinit(const int reason)
         }
      }
    double pf = (grossLoss < 0.0) ? grossWin / MathAbs(grossLoss) : 0.0;
+   if(InpCommissionPerLotPerSide > 0.0)
+      PrintFormat("SIM_COMMISSION_TOTAL=%.2f", simCommission);
    PrintFormat("STATS wins=%d losses=%d grossWin=%.2f grossLoss=%.2f "
-               "pf=%.2f maxDD=%.2f deals=%d",
-               wins, losses, grossWin, grossLoss, pf, g_maxDD, deals);
+               "pf=%.2f maxDD=%.2f deals=%d endEquity=%.2f open=%d "
+               "floating=%.2f",
+               wins, losses, grossWin, grossLoss, pf, g_maxDD, deals,
+               AccountInfoDouble(ACCOUNT_EQUITY), OwnCount(),
+               OwnFloating());
   }
 
 void CloseStale()

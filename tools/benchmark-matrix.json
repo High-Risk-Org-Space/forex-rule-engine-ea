@@ -132,6 +132,28 @@
    }
   },
   {
+   "name": "mr-faithful-buy-h1",
+   "expert": "HourlyReaEA",
+   "bias_call": "buy",
+   "ea_inputs": {
+    "InpVariant": 0,
+    "InpDirection": 1,
+    "InpTradeTF": 16385,
+    "InpCommissionPerLotPerSide": 3.5
+   }
+  },
+  {
+   "name": "mr-faithful-sell-h1",
+   "expert": "HourlyReaEA",
+   "bias_call": "sell",
+   "ea_inputs": {
+    "InpVariant": 0,
+    "InpDirection": 2,
+    "InpTradeTF": 16385,
+    "InpCommissionPerLotPerSide": 3.5
+   }
+  },
+  {
    "name": "aggressive-core-runner",
    "pyramid_mode": "current",
    "exit_mode": "core_runner",
