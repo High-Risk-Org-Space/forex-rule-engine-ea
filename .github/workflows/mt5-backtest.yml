@@ -160,7 +160,7 @@ jobs:
           BENCHMARK_SET: ${{ inputs.benchmark_set }}
           SINGLE_PYRAMID: ${{ inputs.pyramid_mode }}
           SINGLE_EXIT: ${{ inputs.exit_mode }}
-          SINGLE_SIZING: ${{ inputs.sizing_mode }}
+          SINGLE_SIZING: ${{ inputs.sizing_mode }}-${{ inputs.start }}-${{ inputs.end }}
           SINGLE_RIDER: ${{ inputs.rider_mode }}
           # Single-mode numeric dispatch inputs as EA input overrides.
           # Empty on push, where this is never parsed.
@@ -188,7 +188,7 @@ jobs:
     # Per ref + combination: matrix jobs run in parallel, repeat pushes
     # queue per combination instead of cancelling a running benchmark.
     concurrency:
-      group: mt5-backtest-${{ github.ref }}-${{ matrix.name }}-${{ inputs.window_mode }}-${{ inputs.random_seed }}-${{ inputs.pyramid_mode }}-${{ inputs.exit_mode }}-${{ inputs.sizing_mode }}
+      group: mt5-backtest-${{ github.ref }}-${{ matrix.name }}-${{ inputs.window_mode }}-${{ inputs.random_seed }}-${{ inputs.pyramid_mode }}-${{ inputs.exit_mode }}-${{ inputs.sizing_mode }}-${{ inputs.start }}-${{ inputs.end }}
       cancel-in-progress: false
     env:
       # Dispatch inputs override when non-blank (blank start/end fall
