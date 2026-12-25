@@ -1,0 +1,225 @@
+name: mt4-backtest
+
+# Runs the original Hourly_Rea.mq4 in a real MT4 Strategy Tester.
+# Data: Dukascopy hourly ticks (repo tools/fetch_dukascopy.py) converted
+# to MT4 .hst history by tools/mt4/ticks_to_mt4.py. MT4's every-tick
+# model then generates ticks from M1 bars (not real ticks) and applies
+# one fixed spread (median Dukascopy spread unless overridden).
+# Optional secrets MT4_DEMO_LOGIN / MT4_DEMO_PASSWORD / MT4_DEMO_SERVER:
+# a demo account gives the terminal real GBPUSD symbol properties
+# (digits, contract, margin, swap). Without them the run is offline
+# and may fail at symbol/history lookup; the job prints diagnostics.
+# Output is aggregate-only (parsed report headline), no artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "Currency pair"
+        default: "GBPUSD"
+        required: true
+      direction:
+        description: "EA direction"
+        type: choice
+        options: [buy, sell]
+        default: sell
+        required: true
+      start:
+        description: "Tester start YYYY-MM-DD"
+        default: "2026-12-09"
+        required: true
+      end:
+        description: "Tester end YYYY-MM-DD"
+        default: "2026-12-25"
+        required: true
+      period:
+        description: "Trade_Factor / tester period"
+        type: choice
+        options: [M15, M30, H1, H4]
+        default: H1
+        required: true
+      deposit:
+        description: "Initial deposit"
+        default: "10000"
+        required: true
+      spread_points:
+        description: "Fixed spread in points (0 = median Dukascopy spread)"
+        default: "0"
+        required: true
+      warmup_days:
+        description: "Warmup days of history before start"
+        default: "30"
+        required: true
+      installer_url:
+        description: "MT4 installer URL (MetaQuotes-signed)"
+        default: "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt4/mt4oldsetup.exe"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      SYMBOL: ${{ inputs.symbol }}
+      DIRECTION: ${{ inputs.direction }}
+      START: ${{ inputs.start }}
+      END: ${{ inputs.end }}
+      PERIOD: ${{ inputs.period }}
+      DEPOSIT: ${{ inputs.deposit }}
+      SPREAD_POINTS: ${{ inputs.spread_points }}
+      WARMUP_DAYS: ${{ inputs.warmup_days }}
+      INSTALLER_URL: ${{ inputs.installer_url }}
+      MT4_DEMO_LOGIN: ${{ secrets.MT4_DEMO_LOGIN }}
+      MT4_DEMO_PASSWORD: ${{ secrets.MT4_DEMO_PASSWORD }}
+      MT4_DEMO_SERVER: ${{ secrets.MT4_DEMO_SERVER }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Dukascopy ticks (warmup + window)
+        shell: pwsh
+        run: |
+          $fetchStart = ([datetime]$env:START).AddDays(-[int]$env:WARMUP_DAYS).ToString("yyyy-MM-dd")
+          $fetchEnd = ([datetime]$env:END).AddDays(1).ToString("yyyy-MM-dd")
+          python tools/fetch_dukascopy.py --symbol "$env:SYMBOL" `
+            --start $fetchStart --end $fetchEnd --out data
+          if ($LASTEXITCODE -ne 0) { throw "fetch_dukascopy failed" }
+
+      - name: Convert ticks to MT4 history
+        shell: pwsh
+        run: |
+          python tools/mt4/ticks_to_mt4.py --ticks data/ticks.csv `
+            --symbol "$env:SYMBOL" --out mt4data
+          if ($LASTEXITCODE -ne 0) { throw "ticks_to_mt4 failed" }
+          $meta = Get-Content mt4data/meta.json -Raw | ConvertFrom-Json
+          $spread = [int]$env:SPREAD_POINTS
+          if ($spread -le 0) { $spread = [int]$meta.median_spread_points }
+          "TEST_SPREAD=$spread" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "ticks=$($meta.ticks) median_spread_points=$($meta.median_spread_points) test_spread=$spread"
+
+      - name: Download and verify MT4 installer
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:INSTALLER_URL -OutFile "$env:RUNNER_TEMP\mt4setup.exe"
+          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\mt4setup.exe"
+          if ($sig.Status -ne "Valid") { throw "Installer signature not valid: $($sig.Status)" }
+          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.SignerCertificate.Subject -notmatch "MetaQuotes") {
+            throw "Installer signer is not MetaQuotes"
+          }
+
+      - name: Install MT4 (portable layout)
+        shell: pwsh
+        run: |
+          Start-Process "$env:RUNNER_TEMP\mt4setup.exe" `
+            -ArgumentList '/auto','/path:"C:\MT4"' -Wait
+          $deadline = (Get-Date).AddMinutes(5)
+          while (-not (Test-Path "C:\MT4\terminal.exe")) {
+            if ((Get-Date) -gt $deadline) { throw "terminal.exe not installed in time" }
+            Start-Sleep -Seconds 5
+          }
+          if (-not (Test-Path "C:\MT4\metaeditor.exe")) {
+            throw "metaeditor.exe missing - installer may have delivered MT5"
+          }
+          $p = Start-Process "C:\MT4\terminal.exe" -ArgumentList '/portable' -PassThru
+          $deadline = (Get-Date).AddMinutes(3)
+          while (-not (Test-Path "C:\MT4\MQL4\Experts")) {
+            if ((Get-Date) -gt $deadline) { throw "MQL4 tree not unpacked in time" }
+            Start-Sleep -Seconds 5
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+      - name: Compile Hourly_Rea.mq4
+        shell: pwsh
+        run: |
+          Copy-Item "MQL4\Experts\Hourly_Rea.mq4" "C:\MT4\MQL4\Experts\Hourly_Rea.mq4"
+          & "C:\MT4\metaeditor.exe" /compile:"C:\MT4\MQL4\Experts\Hourly_Rea.mq4" `
+            /inc:"C:\MT4\MQL4" /log:"C:\MT4\compile.log"
+          Start-Sleep -Seconds 5
+          if (Test-Path "C:\MT4\compile.log") {
+            Get-Content "C:\MT4\compile.log" -Encoding Unicode | Write-Host
+          }
+          if (-not (Test-Path "C:\MT4\MQL4\Experts\Hourly_Rea.ex4")) {
+            throw "Hourly_Rea.ex4 not produced"
+          }
+
+      - name: Install history files
+        shell: pwsh
+        run: |
+          $targets = @()
+          if (Test-Path "C:\MT4\history") {
+            $targets += Get-ChildItem "C:\MT4\history" -Directory |
+              ForEach-Object { $_.FullName }
+          }
+          $targets += "C:\MT4\history\default"
+          if ($env:MT4_DEMO_SERVER) {
+            $targets += "C:\MT4\history\$env:MT4_DEMO_SERVER"
+          }
+          foreach ($dir in ($targets | Select-Object -Unique)) {
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item "mt4data\*.hst" $dir -Force
+            Write-Host "history -> $dir"
+          }
+          New-Item -ItemType Directory -Force "C:\MT4\tester\history" | Out-Null
+          Get-ChildItem "C:\MT4\tester\history" -Filter "$env:SYMBOL*.fxt" `
+            -ErrorAction SilentlyContinue | Remove-Item -Force
+
+      - name: Generate tester config
+        shell: pwsh
+        run: |
+          python tools/mt4/make_tester_config.py --symbol "$env:SYMBOL" `
+            --direction "$env:DIRECTION" --period "$env:PERIOD" `
+            --start "$env:START" --end "$env:END" `
+            --spread-points "$env:TEST_SPREAD" --deposit "$env:DEPOSIT" `
+            --out mt4cfg
+          if ($LASTEXITCODE -ne 0) { throw "make_tester_config failed" }
+          New-Item -ItemType Directory -Force "C:\MT4\config" | Out-Null
+          New-Item -ItemType Directory -Force "C:\MT4\tester" | Out-Null
+          Copy-Item "mt4cfg\mt4-test.ini" "C:\MT4\config\mt4-test.ini" -Force
+          Copy-Item "mt4cfg\Hourly_Rea.set" "C:\MT4\tester\Hourly_Rea.set" -Force
+          Copy-Item "mt4cfg\Hourly_Rea.ini" "C:\MT4\tester\Hourly_Rea.ini" -Force
+
+      - name: Run MT4 strategy tester
+        shell: pwsh
+        run: |
+          $p = Start-Process "C:\MT4\terminal.exe" `
+            -ArgumentList '/portable','config\mt4-test.ini' -PassThru `
+            -WorkingDirectory "C:\MT4"
+          if (-not $p.WaitForExit(20 * 60 * 1000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "MT4 tester did not finish within 20 minutes"
+          }
+          Write-Host "terminal exit code: $($p.ExitCode)"
+          Get-ChildItem "C:\MT4" -Filter "mt4-report*" -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "report file: $($_.Name) $($_.Length) bytes" }
+
+      - name: Parse report (aggregate only)
+        shell: pwsh
+        run: |
+          python tools/mt4/parse_mt4_report.py `
+            --report "C:\MT4\mt4-report.htm" --expect-deposit "$env:DEPOSIT"
+          if ($LASTEXITCODE -ne 0) { throw "report parse failed" }
+
+      - name: Diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Host "== MT4 tree =="
+          Get-ChildItem "C:\MT4" -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host $_.Name }
+          Write-Host "== history dirs =="
+          Get-ChildItem "C:\MT4\history" -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host $_.FullName }
+          Write-Host "== tester history =="
+          Get-ChildItem "C:\MT4\tester\history" -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
+          Write-Host "== logs (tail) =="
+          Get-ChildItem "C:\MT4\logs" -Filter "*.log" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+            ForEach-Object {
+              Get-Content $_.FullName -Encoding Unicode -Tail 40 |
+                Where-Object { $_ -notmatch "Login|Password" } | Write-Host
+            }
