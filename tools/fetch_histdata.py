@@ -66,6 +66,21 @@ def fetch_month(symbol: str, year: int, month: int) -> bytes:
         return resp.read()
 
 
+def dukascopy_fallback(args) -> int:
+    """HistData has no zip for a month inside the tester period (typically
+    the current, unfinished month). Re-fetch the whole window from
+    Dukascopy hourly ticks instead, which publishes with a short lag and
+    writes the same ticks.csv/bars.csv/meta.json outputs."""
+    import fetch_dukascopy
+    print("WARN: falling back to Dukascopy ticks for the whole window",
+          file=sys.stderr, flush=True)
+    sys.argv = ["fetch_dukascopy.py", "--symbol", args.symbol,
+                "--start", args.start, "--end", args.end,
+                "--warmup-days", str(args.warmup_days),
+                "--out", args.out]
+    return fetch_dukascopy.main()
+
+
 def months_between(start: dt.date, end: dt.date):
     y, m = start.year, start.month
     while (y, m) <= (end.year, end.month):
@@ -108,12 +123,22 @@ def main() -> int:
             blob = cache_path.read_bytes()
         else:
             print(f"fetching {args.symbol} {year}-{month:02d}", flush=True)
-            blob = fetch_month(args.symbol, year, month)
+            try:
+                blob = fetch_month(args.symbol, year, month)
+            except Exception as exc:  # noqa: BLE001 - treated as no zip
+                print(f"WARN: fetch failed {year}-{month:02d}: {exc}",
+                      file=sys.stderr)
+                blob = None
             if cache_path and blob and zipfile.is_zipfile(io.BytesIO(blob)):
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
                 cache_path.write_bytes(blob)
         if not blob or not zipfile.is_zipfile(io.BytesIO(blob)):
             print(f"WARN: no zip for {year}-{month:02d}", file=sys.stderr)
+            month_start = dt.date(year, month, 1)
+            month_end = (dt.date(year + 1, 1, 1) if month == 12
+                         else dt.date(year, month + 1, 1))
+            if month_start < end and month_end > start:
+                return dukascopy_fallback(args)
             continue
         with zipfile.ZipFile(io.BytesIO(blob)) as zf:
             csv_name = [n for n in zf.namelist() if n.lower().endswith(".csv")][0]

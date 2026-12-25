@@ -210,8 +210,39 @@ void CloseStale()
      }
   }
 
+// Original MQL4 Prev_Order(): true only while an own position opened in
+// the current Trade_Factor bar is still open. If that position closes
+// within the same bar, the original may enter again on the same bar.
+bool PrevOrder()
+  {
+   datetime barStart = iTime(_Symbol, InpTradeTF, 0);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != _Symbol ||
+         PositionGetInteger(POSITION_MAGIC) != 102)
+         continue;
+      if((datetime)PositionGetInteger(POSITION_TIME) >= barStart)
+         return(true);
+     }
+   return(false);
+  }
+
 void OnTick()
   {
+   // Faithful: margin-bomb guard first, as in the original OnTick().
+   if(InpVariant == REA_FAITHFUL)
+     {
+      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(balance > 0.0 &&
+         AccountInfoDouble(ACCOUNT_MARGIN_FREE) / (balance + 0.01) < 0.25)
+        {
+         CloseAllOwn();
+         Print("Margin bomb guard: closed all, EA removed.");
+         ExpertRemove();
+         return;
+        }
+     }
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
    if(equity > g_peakEquity) g_peakEquity = equity;
    if(g_peakEquity - equity > g_maxDD) g_maxDD = g_peakEquity - equity;
@@ -239,24 +270,17 @@ void OnTick()
          return;
         }
      }
-   if(InpCloseStale) CloseStale();
+   // Faithful runs Close_Stale after the decider, as in the original;
+   // guarded keeps its existing order.
+   if(InpVariant != REA_FAITHFUL && InpCloseStale) CloseStale();
 
    bool enteredThisBar = (g_lastEntryBar == iTime(_Symbol, InpTradeTF, 0));
 
    if(InpVariant == REA_FAITHFUL)
      {
-      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
-      if(balance > 0.0 &&
-         AccountInfoDouble(ACCOUNT_MARGIN_FREE) / (balance + 0.01) < 0.25)
-        {
-         CloseAllOwn();
-         Print("Margin bomb guard: closed all, EA removed.");
-         ExpertRemove();
-         return;
-        }
       if(InpDirection == REA_BUY)
         {
-         if(OwnCount() < InpOrderLimit && macd < 0.0 && !enteredThisBar &&
+         if(OwnCount() < InpOrderLimit && macd < 0.0 && !PrevOrder() &&
             tick.bid <= lower0 && FarEnough(true, tick.ask, InpMinStepPips))
             OpenOrder(true, 0.0);
          else if(macd > 0.0 && tick.bid >= upper1)
@@ -264,12 +288,13 @@ void OnTick()
         }
       else
         {
-         if(OwnCount() < InpOrderLimit && macd > 0.0 && !enteredThisBar &&
+         if(OwnCount() < InpOrderLimit && macd > 0.0 && !PrevOrder() &&
             tick.ask >= upper0 && FarEnough(false, tick.bid, InpMinStepPips))
             OpenOrder(false, 0.0);
          else if(macd < 0.0 && tick.ask <= lower1)
             CloseAllOwn();
         }
+      if(InpCloseStale) CloseStale();
       return;
      }
 
