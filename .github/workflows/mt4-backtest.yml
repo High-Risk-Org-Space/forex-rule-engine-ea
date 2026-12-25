@@ -78,19 +78,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch Dukascopy ticks (warmup + window)
+      - name: Fetch Dukascopy M1 candles (warmup + window)
         shell: pwsh
         run: |
           $fetchStart = ([datetime]$env:START).AddDays(-[int]$env:WARMUP_DAYS).ToString("yyyy-MM-dd")
           $fetchEnd = ([datetime]$env:END).AddDays(1).ToString("yyyy-MM-dd")
           python tools/fetch_dukascopy.py --symbol "$env:SYMBOL" `
-            --start $fetchStart --end $fetchEnd --out data
+            --start $fetchStart --end $fetchEnd --out data --candles-only
           if ($LASTEXITCODE -ne 0) { throw "fetch_dukascopy failed" }
 
-      - name: Convert ticks to MT4 history
+      - name: Convert M1 bars to MT4 history
         shell: pwsh
         run: |
-          python tools/mt4/ticks_to_mt4.py --ticks data/ticks.csv `
+          python tools/mt4/ticks_to_mt4.py --bars data/bars.csv `
             --symbol "$env:SYMBOL" --out mt4data
           if ($LASTEXITCODE -ne 0) { throw "ticks_to_mt4 failed" }
           $meta = Get-Content mt4data/meta.json -Raw | ConvertFrom-Json
