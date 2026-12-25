@@ -59,58 +59,59 @@ def server_offset_hours(utc: dt.datetime) -> int:
     return 3 if start <= utc < end else 2
 
 
-def fetch_hour(symbol: str, hour: dt.datetime) -> list[tuple[int, float, float, float, float]]:
-    url = (f"{BASE}/{symbol}/{hour.year:04d}/{hour.month - 1:02d}/"
-           f"{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
+def fetch_bytes(url: str, attempts: int = 6):
+    """GET with backoff. Returns bytes, or None on 404 (weekend/holiday).
+    Raises after exhausting retries: Dukascopy 503-throttles some CI
+    runner IPs, and silently treating 503 as 'no data' once produced a
+    window with ticks for only ~20 of 384 hours."""
     last_err = None
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                raw = resp.read()
-            break
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                return []  # weekend / holiday hour
-            if e.code == 503:
-                return []  # gap; Dukascopy throttles some runner IPs
+                return None
             last_err = e
         except Exception as e:  # noqa: BLE001 - retry any transient failure
             last_err = e
-        time.sleep(1 * (attempt + 1))
-    else:
-        # Dukascopy intermittently 503s individual hours (and some GH
-        # runner IPs). Treat as a data gap; caller enforces a gap budget.
-        print(f"WARN missing hour {hour.isoformat()}: {last_err}", file=sys.stderr)
-        return []
+        if attempt + 1 < attempts:
+            time.sleep(min(60, 2 ** attempt * 2) + (attempt * 0.37) % 1.0)
+    raise RuntimeError(f"fetch failed after {attempts} attempts: {url}: {last_err}")
+
+
+def fetch_hour(symbol: str, hour: dt.datetime):
+    """Returns (ticks, failed). failed=True means the hour could not be
+    fetched at all (throttling), distinct from a genuine 404/empty hour."""
+    url = (f"{BASE}/{symbol}/{hour.year:04d}/{hour.month - 1:02d}/"
+           f"{hour.day:02d}/{hour.hour:02d}h_ticks.bi5")
+    try:
+        raw = fetch_bytes(url)
+    except RuntimeError as exc:
+        print(f"WARN missing hour {hour.isoformat()}: {exc}", file=sys.stderr)
+        return [], True
     if not raw:
-        return []
-    data = lzma.decompress(raw)
+        return [], False
+    try:
+        data = lzma.decompress(raw)
+    except lzma.LZMAError:
+        return [], True
     div = divisor(symbol)
     out = []
     base_ms = int(hour.timestamp() * 1000)
     for off in range(0, len(data) - REC.size + 1, REC.size):
         ms, ask_raw, bid_raw, ask_vol, bid_vol = REC.unpack_from(data, off)
         out.append((base_ms + ms, bid_raw / div, ask_raw / div, bid_vol, ask_vol))
-    return out
+    return out, False
 
 def fetch_candles_day(symbol: str, day: dt.datetime, side: str):
     """Daily M1 candle file: one request per day instead of 24 tick files."""
     url = (f"{BASE}/{symbol}/{day.year:04d}/{day.month - 1:02d}/"
            f"{day.day:02d}/{side}_candles_min_1.bi5")
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                raw = resp.read()
-            break
-        except urllib.error.HTTPError as e:
-            if e.code in (404, 503):
-                return {}
-        except Exception:
-            pass
-        time.sleep(attempt + 1)
-    else:
+    try:
+        raw = fetch_bytes(url)
+    except RuntimeError:
         return {}
     if not raw:
         return {}
@@ -135,7 +136,9 @@ def main() -> int:
     ap.add_argument("--start", required=True, help="YYYY-MM-DD (UTC, inclusive)")
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (UTC, exclusive)")
     ap.add_argument("--out", default="data")
-    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--max-missing-weekday-hours", type=int, default=-1,
+                    help="gap budget; -1 = max(4, 2%% of weekday hours)")
     ap.add_argument("--warmup-days", type=int, default=0,
                     help="M1 candle warmup before start (bars only, no ticks)")
     args = ap.parse_args()
@@ -150,15 +153,32 @@ def main() -> int:
 
     ticks: list[tuple[int, float, float, float, float]] = []
     done = 0
+    missing_weekday = 0
+    weekday_hours = sum(1 for hh in hours if hh.weekday() < 5)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for chunk in pool.map(lambda hh: fetch_hour(args.symbol, hh), hours):
+        results = pool.map(lambda hh: (hh, *fetch_hour(args.symbol, hh)), hours)
+        for hh, chunk, failed in results:
             ticks.extend(chunk)
+            if failed and hh.weekday() < 5:
+                missing_weekday += 1
             done += 1
             if done % 24 == 0:
                 print(f"fetched {done}/{len(hours)} hours, {len(ticks)} ticks", flush=True)
     ticks.sort(key=lambda t: t[0])
     if not ticks:
         print("ERROR: no ticks downloaded", file=sys.stderr)
+        return 1
+    budget = (args.max_missing_weekday_hours
+              if args.max_missing_weekday_hours >= 0
+              else max(4, int(0.02 * weekday_hours)))
+    first = dt.datetime.fromtimestamp(ticks[0][0] / 1000, tz=dt.timezone.utc)
+    last = dt.datetime.fromtimestamp(ticks[-1][0] / 1000, tz=dt.timezone.utc)
+    print(f"coverage ticks={len(ticks)} first={first.isoformat()} "
+          f"last={last.isoformat()} missing_weekday_hours={missing_weekday}/"
+          f"{weekday_hours} budget={budget}", flush=True)
+    if missing_weekday > budget:
+        print("ERROR: data gap budget exceeded; refusing partial window",
+              file=sys.stderr)
         return 1
 
     # Convert to broker server time; drop crossed/zero quotes.
