@@ -57,6 +57,43 @@ def read_ticks(path: Path):
     return ticks
 
 
+def read_bars(path: Path):
+    """bars.csv from fetch_dukascopy --candles-only:
+    epoch_sec,open,high,low,close,tick_volume,spread_points (server time)."""
+    bars = []
+    for line in path.read_text().splitlines():
+        parts = line.split(",")
+        if len(parts) < 7:
+            continue
+        sec, o, h, lo, c = int(parts[0]), *(float(x) for x in parts[1:5])
+        vol, spread = int(float(parts[5])), int(float(parts[6]))
+        if o <= 0 or h < lo:
+            continue
+        bars.append((sec, o, h, lo, c, vol, spread))
+    bars.sort()
+    if not bars:
+        raise SystemExit("ERROR: no bars in input")
+    return bars
+
+
+def aggregate_bars(m1_bars, period_min):
+    span = period_min * 60
+    agg = {}
+    for sec, o, h, lo, c, vol, spread in m1_bars:
+        start = sec - (sec % span)
+        bar = agg.get(start)
+        if bar is None:
+            agg[start] = [o, h, lo, c, vol, [spread]]
+        else:
+            bar[1] = max(bar[1], h)
+            bar[2] = min(bar[2], lo)
+            bar[3] = c
+            bar[4] += vol
+            bar[5].append(spread)
+    return [(start, o, h, lo, c, vol, int(statistics.median(spreads)))
+            for start, (o, h, lo, c, vol, spreads) in sorted(agg.items())]
+
+
 def build_bars(ticks, period_min, point):
     span = period_min * 60
     bars = {}
@@ -173,7 +210,9 @@ def write_fxt(path: Path, symbol: str, period: int, digits: int,
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ticks", required=True, help="fetch_dukascopy ticks.csv")
+    ap.add_argument("--ticks", default="", help="fetch_dukascopy ticks.csv")
+    ap.add_argument("--bars", default="",
+                    help="fetch_dukascopy --candles-only bars.csv (M1)")
     ap.add_argument("--symbol", default="GBPUSD")
     ap.add_argument("--out", default="mt4data")
     ap.add_argument("--fxt", action="store_true",
@@ -186,19 +225,30 @@ def main() -> int:
     symbol = args.symbol.upper()
     digits = digits_for(symbol)
     point = 10 ** -digits
-    ticks = read_ticks(Path(args.ticks))
-    spreads = [round((ask - bid) / point) for _ms, bid, ask in ticks]
+    if bool(args.ticks) == bool(args.bars):
+        raise SystemExit("ERROR: pass exactly one of --ticks / --bars")
+    ticks = read_ticks(Path(args.ticks)) if args.ticks else []
+    m1_bars = read_bars(Path(args.bars)) if args.bars else []
+    if ticks:
+        spreads = [round((ask - bid) / point) for _ms, bid, ask in ticks]
+        first_ms, last_ms = ticks[0][0], ticks[-1][0]
+    else:
+        spreads = [b[6] for b in m1_bars]
+        first_ms, last_ms = m1_bars[0][0] * 1000, m1_bars[-1][0] * 1000
     median_spread = int(statistics.median(spreads))
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     bar_counts = {}
     for period in PERIODS:
-        bars = build_bars(ticks, period, point)
+        bars = (build_bars(ticks, period, point) if ticks
+                else aggregate_bars(m1_bars, period))
         bar_counts[str(period)] = write_hst(
             out / f"{symbol}{period}.hst", symbol, period, digits, bars)
     fxt_ticks = None
     if args.fxt:
+        if not ticks:
+            raise SystemExit("ERROR: --fxt needs --ticks")
         fxt_ticks = write_fxt(
             out / f"{symbol}{args.fxt_period}_0.fxt", symbol,
             args.fxt_period, digits, ticks, median_spread, args.server)
@@ -206,8 +256,9 @@ def main() -> int:
         "symbol": symbol,
         "digits": digits,
         "ticks": len(ticks),
-        "first_server_ms": ticks[0][0],
-        "last_server_ms": ticks[-1][0],
+        "bars_m1_input": len(m1_bars),
+        "first_server_ms": first_ms,
+        "last_server_ms": last_ms,
         "median_spread_points": median_spread,
         "bars": bar_counts,
         "fxt_ticks": fxt_ticks,

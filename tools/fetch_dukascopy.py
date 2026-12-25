@@ -130,6 +130,59 @@ def fetch_candles_day(symbol: str, day: dt.datetime, side: str):
     return out
 
 
+def candles_only(args, start, end) -> int:
+    """M1 bid/ask candles only: 2 requests per day instead of 24 hourly
+    tick files. MT4's tester generates ticks inside M1 bars anyway, so
+    this is the right granularity there and far less throttle-prone."""
+    days = []
+    d = start
+    while d < end:
+        days.append(d)
+        d += dt.timedelta(days=1)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        bid_days = list(pool.map(
+            lambda dd: fetch_candles_day(args.symbol, dd, "BID"), days))
+        ask_days = list(pool.map(
+            lambda dd: fetch_candles_day(args.symbol, dd, "ASK"), days))
+    dig = digits_for(args.symbol)
+    point = 10 ** -dig
+    bars = {}
+    missing_weekdays = 0
+    for day, bid_day, ask_day in zip(days, bid_days, ask_days):
+        if not bid_day and day.weekday() < 5:
+            missing_weekdays += 1
+        for minute, (o, hi, lo, c, vol) in bid_day.items():
+            spread = 10
+            if minute in ask_day:
+                spread = max(0, round((ask_day[minute][3] - c) / point))
+            bars[minute] = [o, hi, lo, c, max(1, int(vol)), spread]
+    if not bars:
+        print("ERROR: no M1 candles downloaded", file=sys.stderr)
+        return 1
+    first = dt.datetime.fromtimestamp(min(bars), tz=dt.timezone.utc)
+    last = dt.datetime.fromtimestamp(max(bars), tz=dt.timezone.utc)
+    print(f"coverage bars_m1={len(bars)} first={first.isoformat()} "
+          f"last={last.isoformat()} missing_weekdays={missing_weekdays}/"
+          f"{sum(1 for dd in days if dd.weekday() < 5)}", flush=True)
+    if missing_weekdays > 2:
+        print("ERROR: candle gap budget exceeded; refusing partial window",
+              file=sys.stderr)
+        return 1
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "bars.csv").open("w", newline="") as f:
+        for minute in sorted(bars):
+            o, hi, lo, c, vol, spread = bars[minute]
+            f.write(f"{minute},{o:.{dig}f},{hi:.{dig}f},{lo:.{dig}f},"
+                    f"{c:.{dig}f},{vol},{spread}\n")
+    meta = {"symbol": args.symbol, "digits": dig, "source": "dukascopy-m1",
+            "bars_m1": len(bars), "first_server_sec": min(bars),
+            "last_server_sec": max(bars)}
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    print(json.dumps(meta))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="EURUSD")
@@ -141,10 +194,14 @@ def main() -> int:
                     help="gap budget; -1 = max(4, 2%% of weekday hours)")
     ap.add_argument("--warmup-days", type=int, default=0,
                     help="M1 candle warmup before start (bars only, no ticks)")
+    ap.add_argument("--candles-only", action="store_true",
+                    help="M1 bid/ask candles only (bars.csv); for MT4")
     args = ap.parse_args()
 
     start = dt.datetime.fromisoformat(args.start).replace(tzinfo=dt.timezone.utc)
     end = dt.datetime.fromisoformat(args.end).replace(tzinfo=dt.timezone.utc)
+    if args.candles_only:
+        return candles_only(args, start, end)
     hours = []
     h = start
     while h < end:
