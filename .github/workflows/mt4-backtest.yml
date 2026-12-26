@@ -260,16 +260,16 @@ jobs:
             throw "ERROR: create_demo_account and gui_add_server are mutually exclusive"
           }
           if (-not $env:DEMO_REG_NAME -or -not $env:DEMO_REG_EMAIL) {
-            throw "ERROR: DEMO_REG_NAME/DEMO_REG_EMAIL repo secrets required for create_demo_account"
+            throw "ERROR: DEMO_REG_NAME/DEMO_REG_EMAIL repo values required for create_demo_account"
           }
-          Write-Host "STAGE demo-reg secrets name=set email=set phone=$(if ($env:DEMO_REG_PHONE) {'set'} else {'absent'})"
+          Write-Host "STAGE demo-reg reg-data name=set email=set phone=$(if ($env:DEMO_REG_PHONE) {'set'} else {'absent'})"
           $credFile = "$env:RUNNER_TEMP\mt4-demo-creds.json"
           Remove-Item $credFile -Force -ErrorAction SilentlyContinue
           $p = Start-Process "C:\MT4\terminal.exe" -ArgumentList '/portable' `
             -PassThru -WorkingDirectory "C:\MT4"
           try {
-            Start-Sleep -Seconds 15
-            & .\tools\mt4\open_demo_account.ps1 -OutFile $credFile
+            Start-Sleep -Seconds 5
+            & .\tools\mt4\open_demo_account.ps1 -OutFile $credFile -DumpTree
             if (-not (Test-Path $credFile)) {
               throw "ERROR: demo registration produced no credentials file"
             }
