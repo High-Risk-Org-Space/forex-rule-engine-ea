@@ -118,6 +118,8 @@ jobs:
           python tools/mt4/ticks_to_mt4.py --bars data/bars.csv `
             --symbol "$env:SYMBOL" --out mt4data
           if ($LASTEXITCODE -ne 0) { throw "ERROR: ticks_to_mt4 failed" }
+          python tools/mt4/validate_hst.py (Get-ChildItem mt4data -Filter '*.hst' | ForEach-Object FullName)
+          if ($LASTEXITCODE -ne 0) { throw "ERROR: HST validation failed" }
           $meta = Get-Content mt4data/meta.json -Raw | ConvertFrom-Json
           $spread = [int]$env:SPREAD_POINTS
           if ($spread -le 0) { $spread = [int]$meta.median_spread_points }
@@ -156,7 +158,18 @@ jobs:
             if ((Get-Date) -gt $deadline) { throw "ERROR: MQL4 tree not unpacked in time" }
             Start-Sleep -Seconds 5
           }
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          # Let first-run migration/profile creation settle, note any
+          # modal dialog title (e.g. account wizard), then close
+          # gracefully so the terminal saves its profile/config
+          # instead of being force-killed mid-first-run.
+          Start-Sleep -Seconds 20
+          $title = (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).MainWindowTitle
+          Write-Host "STAGE install first-run window-title=$title"
+          $null = $p.CloseMainWindow()
+          if (-not $p.WaitForExit(20000)) {
+            Write-Host "STAGE install first-run did not close gracefully; force-stopping"
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
           Start-Sleep -Seconds 3
           Write-Host "STAGE install ok terminal_bytes=$((Get-Item 'C:\MT4\terminal.exe').Length) metaeditor_bytes=$((Get-Item 'C:\MT4\metaeditor.exe').Length)"
 
@@ -229,8 +242,17 @@ jobs:
           # with diagnostics instead of burning the whole budget.
           $deadline = (Get-Date).AddMinutes(10)
           $reportSeenAt = $null
+          $polls = 0
           while ((Get-Date) -lt $deadline) {
             if ($p.HasExited) { break }
+            $polls++
+            if ($polls % 6 -eq 1) {
+              # Window title distinguishes a modal first-run/account
+              # dialog from a running tester.
+              $title = (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).MainWindowTitle
+              $fxtNow = @(Get-ChildItem "C:\MT4\tester\history" -Filter "$env:SYMBOL*.fxt" -ErrorAction SilentlyContinue).Count
+              Write-Host "STAGE tester waiting polls=$polls window-title=$title fxt_files=$fxtNow"
+            }
             $rep = Get-Item "C:\MT4\mt4-report.htm" -ErrorAction SilentlyContinue
             if ($rep -and $rep.Length -gt 0) {
               if (-not $reportSeenAt) {
@@ -278,16 +300,26 @@ jobs:
             ForEach-Object { Write-Host "MT4DIAG tester-history $($_.Name) bytes=$($_.Length)" }
           Write-Host "MT4DIAG report-present: $(Test-Path 'C:\MT4\mt4-report.htm')"
           Write-Host "MT4DIAG ex4-present: $(Test-Path 'C:\MT4\MQL4\Experts\Hourly_Rea.ex4')"
+          Write-Host "MT4DIAG config-files: $((Get-ChildItem 'C:\MT4\config' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          Write-Host "MT4DIAG tester-files: $((Get-ChildItem 'C:\MT4\tester' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          # MT4 terminal/tester logs are single-byte (ANSI/UTF-8);
+          # compile.log is UTF-16LE. Run #6 read the terminal log as
+          # Unicode, collapsing it into one garbled line and hiding
+          # the actual failure. Sniff BOM/NULs and decode accordingly.
+          function Read-Mt4Log($path, $prefix) {
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $isUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) -or
+                       ($bytes.Length -gt 100 -and @($bytes[1..99] | Where-Object { $_ -eq 0 }).Count -gt 20)
+            $enc = if ($isUtf16) { [Text.Encoding]::Unicode } else { [Text.Encoding]::UTF8 }
+            Write-Host "MT4DIAG $prefix-encoding: $(if ($isUtf16) {'utf16le'} else {'utf8/ansi'}) bytes=$($bytes.Length)"
+            $text = $enc.GetString($bytes)
+            ($text -split "`r?`n") | Where-Object { $_ -and $_ -notmatch "Password" } |
+              Select-Object -Last 40 |
+              ForEach-Object { Write-Host "MT4DIAG ${prefix}: $_" }
+          }
           Get-ChildItem "C:\MT4\logs" -Filter "*.log" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
-            ForEach-Object {
-              Get-Content $_.FullName -Encoding Unicode -Tail 40 |
-                Where-Object { $_ -notmatch "Password" } |
-                ForEach-Object { Write-Host "MT4DIAG log: $_" }
-            }
+            ForEach-Object { Read-Mt4Log $_.FullName "log" }
           Get-ChildItem "C:\MT4\tester\logs" -Filter "*.log" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
-            ForEach-Object {
-              Get-Content $_.FullName -Encoding Unicode -Tail 40 |
-                ForEach-Object { Write-Host "MT4DIAG tester-log: $_" }
-            }
+            ForEach-Object { Read-Mt4Log $_.FullName "tester-log" }
