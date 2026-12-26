@@ -21,6 +21,11 @@
 # MUST-VERIFY on runner: menu structure, wizard page order, edit
 # indices, button/radio/list names. Failure dump is redacted
 # (Edit/Text names hidden) and capped.
+# Run #12 evidence: wizard auto-opens on a server-selection page
+# with a DataGrid 'List1' (Address/Company/Ping, 2 DataItem rows),
+# Scan + Next/Cancel, and NO search Edit. Server selection reads
+# grid cell texts internally only; logs carry row count, match
+# yes/no and selected index, never cell values.
 param(
   [string]$TerminalDir = "C:\MT4",
   [string]$OutFile = "$env:RUNNER_TEMP\mt4-demo-creds.json",
@@ -273,6 +278,50 @@ function Find-MenuItem([string]$namePart) {
   return $null
 }
 
+function Get-GridRows($win) {
+  $grids = @(Find-ByType $win ([System.Windows.Automation.ControlType]::DataGrid))
+  if ($grids.Count -eq 0) { return @() }
+  return @(Find-ByType $grids[0] ([System.Windows.Automation.ControlType]::DataItem))
+}
+
+function Get-RowText($row) {
+  # Internal only: cell texts are never logged (dump redacts Text).
+  $parts = @()
+  if ($row.Current.Name) { $parts += $row.Current.Name }
+  foreach ($cell in Find-ByType $row ([System.Windows.Automation.ControlType]::Text)) {
+    if ($cell.Current.Name) { $parts += $cell.Current.Name }
+  }
+  foreach ($cell in Find-ByType $row ([System.Windows.Automation.ControlType]::Custom)) {
+    if ($cell.Current.Name) { $parts += $cell.Current.Name }
+  }
+  return ($parts -join " ")
+}
+
+function Find-ServerRow($win) {
+  $grids = @(Find-ByType $win ([System.Windows.Automation.ControlType]::DataGrid))
+  $rows = @(Get-GridRows $win)
+  for ($i = 0; $i -lt $rows.Count; $i++) {
+    if ((Get-RowText $rows[$i]) -match '(?i)MetaQuotes') {
+      return @{ Row = $rows[$i]; Index = $i; Count = $rows.Count; Grid = ($grids.Count -gt 0) }
+    }
+  }
+  return @{ Row = $null; Index = -1; Count = $rows.Count; Grid = ($grids.Count -gt 0) }
+}
+
+function Select-GridRow($row) {
+  $sel = Get-Pattern $row ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  if ($sel) {
+    $sel.Select()
+    Start-Sleep -Milliseconds 500
+    if ($sel.Current.IsSelected) { return "selection-pattern" }
+  }
+  $how = Click-Element $row "server grid row"
+  Start-Sleep -Milliseconds 500
+  $sel = Get-Pattern $row ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  $verified = if ($sel) { $sel.Current.IsSelected } else { "unknown" }
+  return "$how selected=$verified"
+}
+
 try {
   # 1. Wait for the terminal main window (workflow just launched
   #    it) and/or an auto-opened account wizard.
@@ -352,34 +401,75 @@ try {
   if ($DumpTree) { Dump-State "wizard-open" }
   Assert-TimeLeft
 
-  # 3. Server search: type MetaQuotes, Scan/Enter, wait for the
-  #    MetaQuotes-Demo list item (scan hits demo.metaquotes.net:443
-  #    and makes the terminal generate config\MetaQuotes-Demo.srv).
-  $script:stage = "server-search"
-  Set-EditByIndex $script:wiz 0 "MetaQuotes" "server-search"
-  $scanned = Click-ButtonLike $script:wiz @("Scan", "Search")
-  if (-not $scanned) {
-    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-    Write-Host "STAGE demo-reg server-search submitted via=enter"
+  # 3. Server selection. Run #12: first page is a DataGrid of
+  #    servers (Address/Company/Ping) + Scan, no search Edit.
+  #    Grid path first; search-edit path kept as fallback.
+  $script:stage = "server-select"
+  Dump-State "server-page"
+  $found = Find-ServerRow $script:wiz
+  Write-Host "STAGE demo-reg server-grid rows=$($found.Count) match=$(if ($found.Row) {'yes'} else {'no'}) index=$($found.Index)"
+  if (-not $found.Row -and $found.Grid) {
+    # Grid present but no MetaQuotes row yet: Scan and poll.
+    if (Click-ButtonLike $script:wiz @("Scan")) {
+      Write-Host "STAGE demo-reg server-scan clicked"
+    }
+    $until = (Get-Date).AddSeconds(90)
+    $lastLog = Get-Date
+    while ((Get-Date) -lt $until -and -not $found.Row) {
+      Start-Sleep -Seconds 2
+      $found = Find-ServerRow $script:wiz
+      if (((Get-Date) - $lastLog).TotalSeconds -ge 10) {
+        Write-Host "STAGE demo-reg server-scan polling rows=$($found.Count) match=$(if ($found.Row) {'yes'} else {'no'})"
+        $lastLog = Get-Date
+      }
+      Assert-TimeLeft
+    }
+    Write-Host "STAGE demo-reg server-grid after-scan rows=$($found.Count) match=$(if ($found.Row) {'yes'} else {'no'}) index=$($found.Index)"
   }
-  $until = (Get-Date).AddSeconds(90)
-  $serverItem = $null
-  while ((Get-Date) -lt $until -and -not $serverItem) {
-    $items = @(Find-ByType $script:wiz ([System.Windows.Automation.ControlType]::ListItem))
-    $serverItem = $items | Where-Object {
-      $_.Current.Name -like "*MetaQuotes-Demo*" -or
-      $_.Current.Name -like "*demo.metaquotes*"
-    } | Select-Object -First 1
-    if (-not $serverItem) { Start-Sleep -Seconds 2 }
+  if ($found.Row) {
+    $how = Select-GridRow $found.Row
+    Write-Host "STAGE demo-reg server-selected index=$($found.Index) via=$how"
+  } else {
+    # Fallback: search Edit + Scan/Enter + list item (pre-#12 design).
+    $edits = @(Find-ByType $script:wiz ([System.Windows.Automation.ControlType]::Edit) |
+      Where-Object { $_.Current.IsEnabled })
+    Write-Host "STAGE demo-reg server-fallback edits=$($edits.Count) grid-rows=$($found.Count)"
+    if ($edits.Count -eq 0) {
+      throw "no MetaQuotes row in server grid (rows=$($found.Count)) and no search edit"
+    }
+    Set-EditByIndex $script:wiz 0 "MetaQuotes" "server-search"
+    $scanned = Click-ButtonLike $script:wiz @("Scan", "Search")
+    if (-not $scanned) {
+      [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+      Write-Host "STAGE demo-reg server-search submitted via=enter"
+    }
+    $until = (Get-Date).AddSeconds(90)
+    $serverItem = $null
+    while ((Get-Date) -lt $until -and -not $serverItem -and -not $found.Row) {
+      $found = Find-ServerRow $script:wiz
+      $items = @(Find-ByType $script:wiz ([System.Windows.Automation.ControlType]::ListItem))
+      $serverItem = $items | Where-Object {
+        $_.Current.Name -like "*MetaQuotes-Demo*" -or
+        $_.Current.Name -like "*demo.metaquotes*"
+      } | Select-Object -First 1
+      if (-not $serverItem -and -not $found.Row) { Start-Sleep -Seconds 2 }
+    }
+    if ($found.Row) {
+      $how = Select-GridRow $found.Row
+      Write-Host "STAGE demo-reg server-selected index=$($found.Index) via=$how route=fallback-grid"
+    } elseif ($serverItem) {
+      $how = Click-Element $serverItem "MetaQuotes-Demo list item"
+      Write-Host "STAGE demo-reg server-selected via=$how route=fallback-list"
+    } else {
+      throw "MetaQuotes-Demo not in scan results (grid-rows=$($found.Count))"
+    }
   }
-  if (-not $serverItem) { throw "MetaQuotes-Demo not in scan results" }
-  $how = Click-Element $serverItem "MetaQuotes-Demo list item"
-  Write-Host "STAGE demo-reg server-selected via=$how"
   if (-not (Click-ButtonLike $script:wiz @("Next"))) {
     throw "Next button not found after server select"
   }
+  Write-Host "STAGE demo-reg server-page next-clicked"
   Start-Sleep -Seconds 2
-  if ($DumpTree) { Dump-State "after-server" }
+  Dump-State "after-server"
   Assert-TimeLeft
 
   # 4. Account-type page if present: "New demo account" radio.
@@ -397,14 +487,26 @@ try {
       throw "Next button not found on account-type page"
     }
     Start-Sleep -Seconds 2
-    if ($DumpTree) { Dump-State "after-account-type" }
   }
+  Dump-State "after-account-type"
   Assert-TimeLeft
 
   # 5. Personal data form. Field order MUST be confirmed from the
   #    runner dump: assumed name, email, phone edits in that order;
   #    deposit/leverage/currency controls left at defaults.
   $script:stage = "personal-data"
+  # Page may still be rendering; wait for at least name+email edits.
+  $until = (Get-Date).AddSeconds(30)
+  $editCount = 0
+  while ((Get-Date) -lt $until) {
+    $editCount = @(Find-ByType $script:wiz `
+      ([System.Windows.Automation.ControlType]::Edit) |
+      Where-Object { $_.Current.IsEnabled }).Count
+    if ($editCount -ge 2) { break }
+    Start-Sleep -Seconds 2
+  }
+  Write-Host "STAGE demo-reg personal-data edits=$editCount"
+  Dump-State "personal-data-page"
   Set-EditByIndex $script:wiz 0 $name "reg-name"
   Set-EditByIndex $script:wiz 1 $email "reg-email"
   if ($phone) { Set-EditByIndex $script:wiz 2 $phone "reg-phone" }
