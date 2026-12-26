@@ -10,8 +10,12 @@ name: mt4-backtest
 # Optional secrets MT4_DEMO_LOGIN / MT4_DEMO_PASSWORD / MT4_DEMO_SERVER:
 # a demo account gives the terminal real GBPUSD symbol properties
 # (digits, contract, margin, swap). Without them the run is offline
-# and may fail at symbol/history lookup; the job prints diagnostics.
-# Output is aggregate-only (parsed report headline), no artifacts.
+# and the tester never starts (runs #5-#10). Alternatively dispatch
+# with create_demo_account=true: the job GUI-registers a fresh
+# MetaQuotes-Demo MT4 account in CI (user consented) using repo
+# secrets DEMO_REG_NAME / DEMO_REG_EMAIL / DEMO_REG_PHONE, masks the
+# issued credentials and feeds them to the same demo route. Values
+# are never logged. Output is aggregate-only, no artifacts.
 
 on:
   workflow_dispatch:
@@ -62,6 +66,26 @@ on:
         description: "MT4 installer URL (MetaQuotes-signed)"
         default: "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt4/mt4oldsetup.exe"
         required: true
+      data_server:
+        description: "Optional DataServer host:port (.srv bypass experiment)"
+        default: ""
+        required: false
+      gui_add_server:
+        description: "GUI-add server via Open-an-Account search before tester"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+        required: true
+      server_search:
+        description: "Broker company name or host:port for GUI server search"
+        default: ""
+        required: false
+      create_demo_account:
+        description: "GUI-register a MetaQuotes-Demo MT4 account in CI (needs DEMO_REG_* secrets)"
+        type: choice
+        options: ["false", "true"]
+        default: "false"
+        required: true
 
 permissions:
   contents: read
@@ -81,6 +105,8 @@ jobs:
       WARMUP_DAYS: ${{ inputs.warmup_days }}
       INSTALLER_URL: ${{ inputs.installer_url }}
       DATA_SOURCE: ${{ inputs.data_source }}
+      MT4_DATA_SERVER: ${{ inputs.data_server }}
+      MT4_SERVER_SEARCH: ${{ inputs.server_search }}
       MT4_DEMO_LOGIN: ${{ secrets.MT4_DEMO_LOGIN || secrets.MT5_DEMO_LOGIN }}
       MT4_DEMO_PASSWORD: ${{ secrets.MT4_DEMO_PASSWORD || secrets.MT5_DEMO_PASSWORD }}
       MT4_DEMO_SERVER: ${{ secrets.MT4_DEMO_SERVER || secrets.MT5_DEMO_SERVER }}
@@ -212,6 +238,68 @@ jobs:
           Get-ChildItem "C:\MT4\tester\history" -Filter "$env:SYMBOL*.fxt" `
             -ErrorAction SilentlyContinue | Remove-Item -Force
 
+      # Optional, default off: GUI-register a MetaQuotes-Demo MT4
+      # account (user consented; registration data from DEMO_REG_*
+      # repo secrets, step-scoped env only). The wizard script
+      # writes issued credentials to a temp JSON outside the repo;
+      # this step masks every value, exports MT4_DEMO_* for the
+      # config/tester steps via GITHUB_ENV (overriding the job-level
+      # secret fallback) and deletes the file. Nothing is echoed.
+      # History for MetaQuotes-Demo was already installed above.
+      - name: Create MetaQuotes-Demo account (optional)
+        if: inputs.create_demo_account == 'true'
+        shell: pwsh
+        env:
+          DEMO_REG_NAME: ${{ secrets.DEMO_REG_NAME }}
+          DEMO_REG_EMAIL: ${{ secrets.DEMO_REG_EMAIL }}
+          DEMO_REG_PHONE: ${{ secrets.DEMO_REG_PHONE }}
+          GUI_ADD_SERVER: ${{ inputs.gui_add_server }}
+        run: |
+          Write-Host "STAGE demo-reg start"
+          if ($env:GUI_ADD_SERVER -eq "true") {
+            throw "ERROR: create_demo_account and gui_add_server are mutually exclusive"
+          }
+          if (-not $env:DEMO_REG_NAME -or -not $env:DEMO_REG_EMAIL) {
+            throw "ERROR: DEMO_REG_NAME/DEMO_REG_EMAIL repo secrets required for create_demo_account"
+          }
+          Write-Host "STAGE demo-reg secrets name=set email=set phone=$(if ($env:DEMO_REG_PHONE) {'set'} else {'absent'})"
+          $credFile = "$env:RUNNER_TEMP\mt4-demo-creds.json"
+          Remove-Item $credFile -Force -ErrorAction SilentlyContinue
+          $p = Start-Process "C:\MT4\terminal.exe" -ArgumentList '/portable' `
+            -PassThru -WorkingDirectory "C:\MT4"
+          try {
+            Start-Sleep -Seconds 15
+            & .\tools\mt4\open_demo_account.ps1 -OutFile $credFile
+            if (-not (Test-Path $credFile)) {
+              throw "ERROR: demo registration produced no credentials file"
+            }
+            $creds = Get-Content $credFile -Raw | ConvertFrom-Json
+            foreach ($pair in @(
+                @("MT4_DEMO_LOGIN", $creds.login),
+                @("MT4_DEMO_PASSWORD", $creds.password),
+                @("MT4_DEMO_SERVER", $creds.server))) {
+              if (-not $pair[1]) { throw "ERROR: credentials file missing $($pair[0])" }
+              Write-Host "::add-mask::$($pair[1])"
+              # Delimiter form so special chars in the password
+              # survive GITHUB_ENV parsing.
+              "$($pair[0])<<MT4EOF`n$($pair[1])`nMT4EOF" |
+                Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+            Write-Host "STAGE demo-reg credentials-exported server=$($creds.server)"
+          } finally {
+            Remove-Item $credFile -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 5
+            if (-not $p.HasExited) {
+              $null = $p.CloseMainWindow()
+              if (-not $p.WaitForExit(15000)) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              }
+            }
+            Start-Sleep -Seconds 3
+            $srv = Get-ChildItem "C:\MT4\config" -Filter "*.srv" -ErrorAction SilentlyContinue
+            Write-Host "STAGE demo-reg done srv-files=$(($srv | ForEach-Object Name) -join ',')"
+          }
+
       - name: Generate tester config
         shell: pwsh
         run: |
@@ -232,6 +320,26 @@ jobs:
           Copy-Item "mt4cfg\mt4-test.ini" "C:\MT4\config\mt4-test.ini" -Force
           Copy-Item "mt4cfg\Hourly_Rea.set" "C:\MT4\tester\Hourly_Rea.set" -Force
           Copy-Item "mt4cfg\Hourly_Rea.ini" "C:\MT4\tester\Hourly_Rea.ini" -Force
+
+      # Optional, default off: fresh generic installs have no
+      # config\<Server>.srv, so config Login/Server never attempts
+      # login (run #10). This GUI step adds the existing server via
+      # Open-an-Account search (terminal generates the .srv) and logs
+      # in with the secret credentials, then stops the terminal so
+      # the tester step starts clean. Prototype: selectors untested.
+      - name: GUI add server and login (optional)
+        if: inputs.gui_add_server == 'true'
+        shell: pwsh
+        run: |
+          Write-Host "STAGE gui-add-server start"
+          $p = Start-Process "C:\MT4\terminal.exe" -ArgumentList '/portable' `
+            -PassThru -WorkingDirectory "C:\MT4"
+          Start-Sleep -Seconds 15
+          & .\tools\mt4\add_server_and_login.ps1 -DumpTree
+          Start-Sleep -Seconds 10
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          $srv = Get-ChildItem "C:\MT4\config" -Filter "*.srv" -ErrorAction SilentlyContinue
+          Write-Host "STAGE gui-add-server done srv-files=$(($srv | ForEach-Object Name) -join ',')"
 
       - name: Run MT4 strategy tester
         shell: pwsh
