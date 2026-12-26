@@ -167,9 +167,36 @@ def test_config_generation(tmp):
          "--spread-points", "12", "--deposit", "10000",
          "--out", str(out2)], check=True, capture_output=True, text=True,
         env={"PATH": "/usr/bin:/bin"})
-    ini2 = (out2 / "mt4-test.ini").read_text()
-    assert "AutoConfiguration=false" in ini2
+    ini2 = (out2 / "mt4-test.ini").read_bytes().decode("ascii")
     assert "Login=" not in ini2 and "Server=" not in ini2
+    # Exact offline config text (flat key=value, no sections: that is
+    # the documented MT4 startup-config format, unlike MT5's
+    # [Common]/[Tester] sections).
+    expected = "\r\n".join([
+        "; MT4 strategy tester startup config (generated)",
+        "AutoConfiguration=false",
+        "EnableNews=false",
+        "ExpertsEnable=true",
+        "ExpertsDllImport=false",
+        "ExpertsTrades=true",
+        "ExpertsTradesConfirm=false",
+        "TestExpert=Hourly_Rea",
+        "TestExpertParameters=Hourly_Rea.set",
+        "TestSymbol=GBPUSD",
+        "TestPeriod=H1",
+        "TestModel=0",
+        "TestSpread=12",
+        "TestOptimization=false",
+        "TestVisualEnable=false",
+        "TestDateEnable=true",
+        "TestFromDate=2026.12.09",
+        "TestToDate=2026.12.25",
+        "TestReport=mt4-report",
+        "TestReplaceReport=true",
+        "TestShutdownTerminal=true",
+        "",
+    ])
+    assert ini2 == expected, ini2
 
 
 SAMPLE_REPORT = """

@@ -76,9 +76,12 @@ def main() -> int:
     lines += [
         "EnableNews=false",
         "ExpertsEnable=true",
+        "ExpertsDllImport=false",
         "ExpertsTrades=true",
-        f"Symbol={args.symbol}",
-        f"Period={args.period}",
+        "ExpertsTradesConfirm=false",
+        # No Symbol=/Period= chart-open keys: the official tester
+        # example omits them, and run #7's window stayed on the
+        # default profile chart (USDJPY,H4) anyway. Fewer variables.
         f"TestExpert={args.expert}",
         f"TestExpertParameters={args.expert}.set",
         f"TestSymbol={args.symbol}",
