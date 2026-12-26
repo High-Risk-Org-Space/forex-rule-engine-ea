@@ -105,14 +105,25 @@ def fetch_hour(symbol: str, hour: dt.datetime):
         out.append((base_ms + ms, bid_raw / div, ask_raw / div, bid_vol, ask_vol))
     return out, False
 
-def fetch_candles_day(symbol: str, day: dt.datetime, side: str):
-    """Daily M1 candle file: one request per day instead of 24 tick files."""
+def fetch_candles_day(symbol: str, day: dt.datetime, side: str,
+                      cache_dir: str = ""):
+    """Daily M1 candle file: one request per day instead of 24 tick files.
+    Successful downloads are cached (CI actions/cache) so repeated runs
+    accumulate coverage instead of restarting against the throttle."""
     url = (f"{BASE}/{symbol}/{day.year:04d}/{day.month - 1:02d}/"
            f"{day.day:02d}/{side}_candles_min_1.bi5")
-    try:
-        raw = fetch_bytes(url)
-    except RuntimeError:
-        return {}
+    cache_path = (Path(cache_dir) /
+                  f"{symbol}-{day:%Y-%m-%d}-{side}.bi5" if cache_dir else None)
+    if cache_path and cache_path.exists() and cache_path.stat().st_size > 0:
+        raw = cache_path.read_bytes()
+    else:
+        try:
+            raw = fetch_bytes(url)
+        except RuntimeError:
+            return {}
+        if cache_path and raw:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_bytes(raw)
     if not raw:
         return {}
     try:
@@ -141,9 +152,9 @@ def candles_only(args, start, end) -> int:
         d += dt.timedelta(days=1)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         bid_days = list(pool.map(
-            lambda dd: fetch_candles_day(args.symbol, dd, "BID"), days))
+            lambda dd: fetch_candles_day(args.symbol, dd, "BID", args.cache_dir), days))
         ask_days = list(pool.map(
-            lambda dd: fetch_candles_day(args.symbol, dd, "ASK"), days))
+            lambda dd: fetch_candles_day(args.symbol, dd, "ASK", args.cache_dir), days))
     dig = digits_for(args.symbol)
     point = 10 ** -dig
     bars = {}
@@ -194,6 +205,8 @@ def main() -> int:
                     help="gap budget; -1 = max(4, 2%% of weekday hours)")
     ap.add_argument("--warmup-days", type=int, default=0,
                     help="M1 candle warmup before start (bars only, no ticks)")
+    ap.add_argument("--cache-dir", default="",
+                    help="cache daily candle files here (CI cache)")
     ap.add_argument("--candles-only", action="store_true",
                     help="M1 bid/ask candles only (bars.csv); for MT4")
     args = ap.parse_args()
