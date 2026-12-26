@@ -81,9 +81,9 @@ jobs:
       WARMUP_DAYS: ${{ inputs.warmup_days }}
       INSTALLER_URL: ${{ inputs.installer_url }}
       DATA_SOURCE: ${{ inputs.data_source }}
-      MT4_DEMO_LOGIN: ${{ secrets.MT4_DEMO_LOGIN }}
-      MT4_DEMO_PASSWORD: ${{ secrets.MT4_DEMO_PASSWORD }}
-      MT4_DEMO_SERVER: ${{ secrets.MT4_DEMO_SERVER }}
+      MT4_DEMO_LOGIN: ${{ secrets.MT4_DEMO_LOGIN || secrets.MT5_DEMO_LOGIN }}
+      MT4_DEMO_PASSWORD: ${{ secrets.MT4_DEMO_PASSWORD || secrets.MT5_DEMO_PASSWORD }}
+      MT4_DEMO_SERVER: ${{ secrets.MT4_DEMO_SERVER || secrets.MT5_DEMO_SERVER }}
     steps:
       - uses: actions/checkout@v4
 
