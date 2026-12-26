@@ -78,13 +78,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Dukascopy daily candles
+        uses: actions/cache@v4
+        with:
+          path: dukacache
+          key: dukacache-${{ inputs.symbol }}-${{ inputs.start }}-${{ inputs.end }}-${{ github.run_id }}
+          restore-keys: |
+            dukacache-${{ inputs.symbol }}-
+
       - name: Fetch Dukascopy M1 candles (warmup + window)
         shell: pwsh
         run: |
           $fetchStart = ([datetime]$env:START).AddDays(-[int]$env:WARMUP_DAYS).ToString("yyyy-MM-dd")
           $fetchEnd = ([datetime]$env:END).AddDays(1).ToString("yyyy-MM-dd")
           python tools/fetch_dukascopy.py --symbol "$env:SYMBOL" `
-            --start $fetchStart --end $fetchEnd --out data --candles-only
+            --start $fetchStart --end $fetchEnd --out data --candles-only `
+            --workers 1 --cache-dir dukacache
           if ($LASTEXITCODE -ne 0) { throw "fetch_dukascopy failed" }
 
       - name: Convert M1 bars to MT4 history
