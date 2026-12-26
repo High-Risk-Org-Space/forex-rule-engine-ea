@@ -1,10 +1,12 @@
 name: mt4-backtest
 
 # Runs the original Hourly_Rea.mq4 in a real MT4 Strategy Tester.
-# Data: Dukascopy hourly ticks (repo tools/fetch_dukascopy.py) converted
-# to MT4 .hst history by tools/mt4/ticks_to_mt4.py. MT4's every-tick
-# model then generates ticks from M1 bars (not real ticks) and applies
-# one fixed spread (median Dukascopy spread unless overridden).
+# Data: Yahoo Finance 5m bars by default (tools/fetch_bars_alt.py;
+# indicative mid, assumed fixed spread) because Dukascopy 503-throttles
+# CI runner IPs; data_source=dukascopy keeps the M1 bid/ask candle route
+# (tools/fetch_dukascopy.py --candles-only, cached). Either way
+# tools/mt4/ticks_to_mt4.py builds .hst history and MT4's every-tick
+# model generates ticks from bars (not real ticks).
 # Optional secrets MT4_DEMO_LOGIN / MT4_DEMO_PASSWORD / MT4_DEMO_SERVER:
 # a demo account gives the terminal real GBPUSD symbol properties
 # (digits, contract, margin, swap). Without them the run is offline
@@ -50,6 +52,12 @@ on:
         description: "Warmup days of history before start"
         default: "30"
         required: true
+      data_source:
+        description: "Bar source (yahoo 5m mid / dukascopy M1 bid-ask)"
+        type: choice
+        options: [yahoo, dukascopy]
+        default: yahoo
+        required: true
       installer_url:
         description: "MT4 installer URL (MetaQuotes-signed)"
         default: "https://download.mql5.com/cdn/web/metaquotes.software.corp/mt4/mt4oldsetup.exe"
@@ -72,6 +80,7 @@ jobs:
       SPREAD_POINTS: ${{ inputs.spread_points }}
       WARMUP_DAYS: ${{ inputs.warmup_days }}
       INSTALLER_URL: ${{ inputs.installer_url }}
+      DATA_SOURCE: ${{ inputs.data_source }}
       MT4_DEMO_LOGIN: ${{ secrets.MT4_DEMO_LOGIN }}
       MT4_DEMO_PASSWORD: ${{ secrets.MT4_DEMO_PASSWORD }}
       MT4_DEMO_SERVER: ${{ secrets.MT4_DEMO_SERVER }}
@@ -86,15 +95,20 @@ jobs:
           restore-keys: |
             dukacache-${{ inputs.symbol }}-
 
-      - name: Fetch Dukascopy M1 candles (warmup + window)
+      - name: Fetch bars (warmup + window)
         shell: pwsh
         run: |
           $fetchStart = ([datetime]$env:START).AddDays(-[int]$env:WARMUP_DAYS).ToString("yyyy-MM-dd")
           $fetchEnd = ([datetime]$env:END).AddDays(1).ToString("yyyy-MM-dd")
-          python tools/fetch_dukascopy.py --symbol "$env:SYMBOL" `
-            --start $fetchStart --end $fetchEnd --out data --candles-only `
-            --workers 1 --cache-dir dukacache
-          if ($LASTEXITCODE -ne 0) { throw "fetch_dukascopy failed" }
+          if ($env:DATA_SOURCE -eq "dukascopy") {
+            python tools/fetch_dukascopy.py --symbol "$env:SYMBOL" `
+              --start $fetchStart --end $fetchEnd --out data --candles-only `
+              --workers 1 --cache-dir dukacache
+          } else {
+            python tools/fetch_bars_alt.py --symbol "$env:SYMBOL" `
+              --start $fetchStart --end $fetchEnd --out data --interval 5m
+          }
+          if ($LASTEXITCODE -ne 0) { throw "bar fetch failed ($env:DATA_SOURCE)" }
 
       - name: Convert M1 bars to MT4 history
         shell: pwsh
