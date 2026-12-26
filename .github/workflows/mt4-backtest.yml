@@ -216,6 +216,11 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "STAGE config start demo_account=$(if ($env:MT4_DEMO_SERVER) {'set'} else {'absent'})"
+          $secretCount = @($env:MT4_DEMO_LOGIN, $env:MT4_DEMO_PASSWORD, $env:MT4_DEMO_SERVER |
+            Where-Object { $_ }).Count
+          if ($secretCount -ne 0 -and $secretCount -ne 3) {
+            throw "ERROR: MT4_DEMO_LOGIN/PASSWORD/SERVER secrets must be all set or all absent (got $secretCount of 3)"
+          }
           python tools/mt4/make_tester_config.py --symbol "$env:SYMBOL" `
             --direction "$env:DIRECTION" --period "$env:PERIOD" `
             --start "$env:START" --end "$env:END" `
@@ -233,7 +238,7 @@ jobs:
         run: |
           Write-Host "STAGE tester start demo_account=$(if ($env:MT4_DEMO_SERVER) {'set'} else {'absent'})"
           $p = Start-Process "C:\MT4\terminal.exe" `
-            -ArgumentList '/portable','config\mt4-test.ini' -PassThru `
+            -ArgumentList '/portable','C:\MT4\config\mt4-test.ini' -PassThru `
             -WorkingDirectory "C:\MT4"
           # This window is tiny (hundreds of H1 bars); a healthy test
           # finishes in well under a minute once it starts. Poll for
@@ -301,6 +306,12 @@ jobs:
           Write-Host "MT4DIAG report-present: $(Test-Path 'C:\MT4\mt4-report.htm')"
           Write-Host "MT4DIAG ex4-present: $(Test-Path 'C:\MT4\MQL4\Experts\Hourly_Rea.ex4')"
           Write-Host "MT4DIAG config-files: $((Get-ChildItem 'C:\MT4\config' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          Write-Host "MT4DIAG srv-files: $((Get-ChildItem 'C:\MT4\config' -Filter '*.srv' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          if (Test-Path 'C:\MT4\config\mt4-test.ini') {
+            Get-Content 'C:\MT4\config\mt4-test.ini' | ForEach-Object {
+              if ($_ -match '^Password=') { 'Password=<redacted>' } else { $_ }
+            } | ForEach-Object { Write-Host "MT4DIAG mt4-test.ini: $_" }
+          }
           Write-Host "MT4DIAG tester-files: $((Get-ChildItem 'C:\MT4\tester' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
           # MT4 terminal/tester logs are single-byte (ANSI/UTF-8);
           # compile.log is UTF-16LE. Run #6 read the terminal log as
