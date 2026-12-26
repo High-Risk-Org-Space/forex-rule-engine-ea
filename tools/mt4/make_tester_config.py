@@ -66,9 +66,18 @@ def main() -> int:
     server = os.environ.get("MT4_DEMO_SERVER", "")
 
     lines = ["; MT4 strategy tester startup config (generated)"]
+    data_server = os.environ.get("MT4_DATA_SERVER", "")
     if login and server:
         lines += [f"Login={login}", f"Password={password}",
                   f"Server={server}"]
+        if data_server:
+            # Cheap .srv bypass experiment: official docs pair
+            # AutoConfiguration=false with an explicit DataServer
+            # host:port. Undocumented whether this lets the terminal
+            # connect when config\<Server>.srv is missing; run #10
+            # (no .srv, no DataServer) never attempted login.
+            lines += ["AutoConfiguration=false",
+                      f"DataServer={data_server}"]
     if not (login and server):
         # Offline: stop the terminal hunting for a data centre /
         # auto-configuring a server it does not have.

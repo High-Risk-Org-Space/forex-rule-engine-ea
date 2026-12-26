@@ -62,12 +62,28 @@ from the symbol settings of the last connected trade server. The
 workflow accepts optional secrets `MT4_DEMO_LOGIN`,
 `MT4_DEMO_PASSWORD`, `MT4_DEMO_SERVER` for a demo account; with them,
 login happens via the startup config and symbol properties are real.
-Without them the run is offline: it may still work from installer
-defaults + `history\default`, or fail at symbol/history lookup. The
-failure step prints the MT4 tree, history folders and a filtered log
-tail to distinguish these cases. **This is the main unknown a first
-CI smoke run must resolve; if offline fails, a demo login secret is
-the fix, not code.**
+CI runs #5–#10 proved the offline route does not work: a fresh
+generic install has no `config\<Server>.srv`, the terminal never
+attempts login and the tester never starts. An MT5 demo account
+cannot log into MT4 either.
+
+**Auto-registration route (user consented):** dispatch with
+`create_demo_account=true` and repo secrets `DEMO_REG_NAME`,
+`DEMO_REG_EMAIL`, `DEMO_REG_PHONE` set. After install/compile/
+history placement, `tools/mt4/open_demo_account.ps1` GUI-drives the
+Open-an-Account wizard (search MetaQuotes → MetaQuotes-Demo → new
+demo account → personal-data form, deposit/leverage/currency left
+at defaults → accept terms → register), scrapes the issued
+login/password/server in memory and writes them to a temp JSON
+outside the repo. The workflow step masks every value
+(`::add-mask::`), exports `MT4_DEMO_*` via `GITHUB_ENV` for the
+config/tester steps and deletes the file; registration data and
+credentials are never logged (stage markers and lengths only, UIA
+dump on failure has Edit/Text names redacted). History is already
+installed into `history\MetaQuotes-Demo\`. The account is created
+fresh per run and discarded with the runner. Wizard selectors are
+unverified until the first such run; failure output (failed stage +
+redacted UIA tree + srv list) is designed to pin them.
 
 ## Files to push (one batch)
 
