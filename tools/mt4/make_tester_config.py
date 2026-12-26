@@ -69,7 +69,12 @@ def main() -> int:
     if login and server:
         lines += [f"Login={login}", f"Password={password}",
                   f"Server={server}"]
+    if not (login and server):
+        # Offline: stop the terminal hunting for a data centre /
+        # auto-configuring a server it does not have.
+        lines += ["AutoConfiguration=false"]
     lines += [
+        "EnableNews=false",
         "ExpertsEnable=true",
         "ExpertsTrades=true",
         f"Symbol={args.symbol}",
@@ -81,6 +86,7 @@ def main() -> int:
         "TestModel=0",
         f"TestSpread={args.spread_points}",
         "TestOptimization=false",
+        "TestVisualEnable=false",
         "TestDateEnable=true",
         f"TestFromDate={start:%Y.%m.%d}",
         f"TestToDate={end:%Y.%m.%d}",
@@ -108,9 +114,9 @@ def main() -> int:
     ]
     (out / f"{args.expert}.ini").write_text(
         "\r\n".join(ini_lines), encoding="ascii")
-    print(f"config written: {args.symbol} {args.direction} {args.period} "
+    print(f"STAGE config written: {args.symbol} {args.direction} {args.period} "
           f"{start}..{end} spread={args.spread_points} "
-          f"login={'set' if login and server else 'absent'}")
+          f"demo_account={'set' if login and server else 'absent'}")
     return 0
 
 
