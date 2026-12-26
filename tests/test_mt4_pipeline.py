@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "mt4"))
 import ticks_to_mt4 as conv  # noqa: E402
 import parse_mt4_report as parser  # noqa: E402
+import validate_hst  # noqa: E402
 
 
 def synthetic_ticks():
@@ -39,10 +40,65 @@ def test_hst_roundtrip(tmp):
         "<i64s12sii", raw, 0)
     assert (version, period, digits) == (401, 60, 5)
     assert symbol.rstrip(b"\0") == b"GBPUSD"
+    timesign, last_sync = struct.unpack_from("<ii", raw, 88)
+    assert timesign == last_sync == bars[-1][0]  # set, not zero
+    assert raw[96:148] == b"\0" * 52  # unused[13]
     rec = conv.HST_RECORD.unpack_from(raw, 148)
     assert rec[0] == bars[0][0] and abs(rec[1] - bars[0][1]) < 1e-9
     assert rec[5] == 120  # tick volume in first H1 bar
     assert rec[6] in (12, 15)  # median spread points
+    header, parsed = validate_hst.validate_hst(path)
+    assert header["symbol"] == "GBPUSD" and len(parsed) == 3
+    assert parsed[0][0] == bars[0][0]
+
+
+def test_hst_validator_rejects(tmp):
+    bars = [(1796774400, 1.34, 1.35, 1.33, 1.345, 10, 12),
+            (1796778000, 1.345, 1.35, 1.34, 1.348, 10, 12)]
+    good = Path(tmp) / "GBPUSD60.hst"
+    conv.write_hst(good, "GBPUSD", 60, 5, bars)
+    validate_hst.validate_hst(good)
+    raw = bytearray(good.read_bytes())
+
+    def expect_bad(mutant, name="GBPUSD60.hst"):
+        path = Path(tmp) / name
+        path.write_bytes(mutant)
+        try:
+            validate_hst.validate_hst(path)
+        except validate_hst.HstError:
+            return
+        raise AssertionError(f"validator accepted bad file {name}")
+
+    bad = bytearray(raw)
+    struct.pack_into("<i", bad, 88, 0)  # zero timesign (run #6 form)
+    expect_bad(bad)
+    bad = bytearray(raw)
+    struct.pack_into("<i", bad, 80, 15)  # header period != filename
+    expect_bad(bad)
+    expect_bad(raw, name="GBPUSD15.hst")  # filename period mismatch
+    expect_bad(raw[:-10])  # truncated record
+    bad = bytearray(raw)
+    struct.pack_into("<q", bad, 148 + 60, bars[0][0])  # duplicate time
+    expect_bad(bad)
+    bad = bytearray(raw)
+    struct.pack_into("<d", bad, 148 + 16, 1.20)  # high below open/close
+    expect_bad(bad)
+
+
+def test_read_bars_sanitises(tmp):
+    csv = Path(tmp) / "bars.csv"
+    csv.write_text("\n".join([
+        "1796774400,1.34000,1.33990,1.34010,1.34005,0,-3",  # h/l inside o/c
+        "1796774400,1.34000,1.34100,1.33900,1.34050,5,12",  # duplicate sec
+        "1796774700,1.34050,1.34100,1.34000,1.34080,3,12",
+    ]))
+    bars = conv.read_bars(csv)
+    assert len(bars) == 2  # duplicate collapsed, last wins
+    assert bars[0][4] == 1.34050 and bars[0][5] == 5
+    csv.write_text("1796774400,1.34000,1.33990,1.34010,1.34005,0,-3\n")
+    (bar,) = conv.read_bars(csv)
+    assert bar[2] >= max(bar[1], bar[4]) and bar[3] <= min(bar[1], bar[4])
+    assert bar[5] == 1 and bar[6] == 0  # volume floored, spread clamped
 
 
 def test_fxt_structure(tmp):
@@ -102,6 +158,18 @@ def test_config_generation(tmp):
                    "Order_Limit=6", "Min_Step_Pips=0",
                    "Empty_On_End_Of_Week=false", "Close_Stale=false"):
         assert needle in set_text, needle
+    # Offline (no demo secrets): no login lines, autoconfig off.
+    out2 = Path(tmp) / "cfg-offline"
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools/mt4/make_tester_config.py"),
+         "--symbol", "GBPUSD", "--direction", "sell", "--period", "H1",
+         "--start", "2026-12-09", "--end", "2026-12-25",
+         "--spread-points", "12", "--deposit", "10000",
+         "--out", str(out2)], check=True, capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin"})
+    ini2 = (out2 / "mt4-test.ini").read_text()
+    assert "AutoConfiguration=false" in ini2
+    assert "Login=" not in ini2 and "Server=" not in ini2
 
 
 SAMPLE_REPORT = """
@@ -156,6 +224,8 @@ def test_report_parser(tmp):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_hst_roundtrip(tmp)
+        test_hst_validator_rejects(tmp)
+        test_read_bars_sanitises(tmp)
         test_fxt_structure(tmp)
         test_converter_cli(tmp)
         test_config_generation(tmp)

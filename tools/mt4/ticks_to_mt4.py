@@ -58,19 +58,27 @@ def read_ticks(path: Path):
 
 
 def read_bars(path: Path):
-    """bars.csv from fetch_dukascopy --candles-only:
-    epoch_sec,open,high,low,close,tick_volume,spread_points (server time)."""
-    bars = []
+    """bars.csv from fetch_dukascopy --candles-only / fetch_bars_alt:
+    epoch_sec,open,high,low,close,tick_volume,spread_points (server time).
+
+    Sanitised for MT4's HistoryBase bar filter, which rejects files
+    containing invalid bars: duplicate timestamps collapse (last wins),
+    high/low are widened to include open/close (feed rounding can put
+    them a point outside), volume is at least 1, spread at least 0.
+    """
+    by_sec = {}
     for line in path.read_text().splitlines():
         parts = line.split(",")
         if len(parts) < 7:
             continue
         sec, o, h, lo, c = int(parts[0]), *(float(x) for x in parts[1:5])
         vol, spread = int(float(parts[5])), int(float(parts[6]))
-        if o <= 0 or h < lo:
+        if min(o, h, lo, c) <= 0:
             continue
-        bars.append((sec, o, h, lo, c, vol, spread))
-    bars.sort()
+        h = max(h, o, c)
+        lo = min(lo, o, c)
+        by_sec[sec] = (sec, o, h, lo, c, max(vol, 1), max(spread, 0))
+    bars = [by_sec[sec] for sec in sorted(by_sec)]
     if not bars:
         raise SystemExit("ERROR: no bars in input")
     return bars
@@ -119,10 +127,24 @@ def build_bars(ticks, period_min, point):
 
 
 def write_hst(path: Path, symbol: str, period: int, digits: int, bars):
+    # Header: version, copyright[64], symbol[12], period, digits,
+    # timesign, last_sync, unused[13] = 148 bytes. Terminal-written
+    # files carry real timesign/last_sync values; some third-party
+    # writers zero them. Run #6's tester never started and the log
+    # that would say whether HistoryBase rejected the files was
+    # garbled, so match the terminal: timesign = last_sync = last
+    # bar time (in the past, never a future sync claim).
+    if not bars:
+        raise SystemExit(f"ERROR: no bars for {symbol}{period}.hst")
+    times = [b[0] for b in bars]
+    if times != sorted(set(times)):
+        raise SystemExit(
+            f"ERROR: {symbol}{period} bar times not strictly increasing")
+    last_bar = times[-1]
     with path.open("wb") as f:
         f.write(HST_HEADER.pack(
             401, b"(C)opyright 2003, MetaQuotes Software Corp.",
-            symbol.encode(), period, digits, 0, 0, b""))
+            symbol.encode(), period, digits, last_bar, last_bar, b""))
         for start, o, h, lo, c, vol, spread in bars:
             f.write(HST_RECORD.pack(start, o, h, lo, c, vol, spread, 0))
     return len(bars)
