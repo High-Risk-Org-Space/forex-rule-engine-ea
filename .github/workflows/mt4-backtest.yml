@@ -98,6 +98,7 @@ jobs:
       - name: Fetch bars (warmup + window)
         shell: pwsh
         run: |
+          Write-Host "STAGE fetch start source=$env:DATA_SOURCE"
           $fetchStart = ([datetime]$env:START).AddDays(-[int]$env:WARMUP_DAYS).ToString("yyyy-MM-dd")
           $fetchEnd = ([datetime]$env:END).AddDays(1).ToString("yyyy-MM-dd")
           if ($env:DATA_SOURCE -eq "dukascopy") {
@@ -108,14 +109,15 @@ jobs:
             python tools/fetch_bars_alt.py --symbol "$env:SYMBOL" `
               --start $fetchStart --end $fetchEnd --out data --interval 5m
           }
-          if ($LASTEXITCODE -ne 0) { throw "bar fetch failed ($env:DATA_SOURCE)" }
+          if ($LASTEXITCODE -ne 0) { throw "ERROR: bar fetch failed ($env:DATA_SOURCE)" }
 
       - name: Convert M1 bars to MT4 history
         shell: pwsh
         run: |
+          Write-Host "STAGE convert start"
           python tools/mt4/ticks_to_mt4.py --bars data/bars.csv `
             --symbol "$env:SYMBOL" --out mt4data
-          if ($LASTEXITCODE -ne 0) { throw "ticks_to_mt4 failed" }
+          if ($LASTEXITCODE -ne 0) { throw "ERROR: ticks_to_mt4 failed" }
           $meta = Get-Content mt4data/meta.json -Raw | ConvertFrom-Json
           $spread = [int]$env:SPREAD_POINTS
           if ($spread -le 0) { $spread = [int]$meta.median_spread_points }
@@ -125,66 +127,73 @@ jobs:
       - name: Download and verify MT4 installer
         shell: pwsh
         run: |
+          Write-Host "STAGE installer-download start"
           Invoke-WebRequest $env:INSTALLER_URL -OutFile "$env:RUNNER_TEMP\mt4setup.exe"
           $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\mt4setup.exe"
-          if ($sig.Status -ne "Valid") { throw "Installer signature not valid: $($sig.Status)" }
-          Write-Host "Signer: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") { throw "ERROR: Installer signature not valid: $($sig.Status)" }
+          Write-Host "STAGE installer-download ok bytes=$((Get-Item "$env:RUNNER_TEMP\mt4setup.exe").Length) signer=$($sig.SignerCertificate.Subject)"
           if ($sig.SignerCertificate.Subject -notmatch "MetaQuotes") {
-            throw "Installer signer is not MetaQuotes"
+            throw "ERROR: Installer signer is not MetaQuotes"
           }
 
       - name: Install MT4 (portable layout)
         shell: pwsh
         run: |
+          Write-Host "STAGE install start"
           Start-Process "$env:RUNNER_TEMP\mt4setup.exe" `
             -ArgumentList '/auto','/path:"C:\MT4"' -Wait
           $deadline = (Get-Date).AddMinutes(5)
           while (-not (Test-Path "C:\MT4\terminal.exe")) {
-            if ((Get-Date) -gt $deadline) { throw "terminal.exe not installed in time" }
+            if ((Get-Date) -gt $deadline) { throw "ERROR: terminal.exe not installed in time" }
             Start-Sleep -Seconds 5
           }
           if (-not (Test-Path "C:\MT4\metaeditor.exe")) {
-            throw "metaeditor.exe missing - installer may have delivered MT5"
+            throw "ERROR: metaeditor.exe missing - installer may have delivered MT5"
           }
           $p = Start-Process "C:\MT4\terminal.exe" -ArgumentList '/portable' -PassThru
           $deadline = (Get-Date).AddMinutes(3)
           while (-not (Test-Path "C:\MT4\MQL4\Experts")) {
-            if ((Get-Date) -gt $deadline) { throw "MQL4 tree not unpacked in time" }
+            if ((Get-Date) -gt $deadline) { throw "ERROR: MQL4 tree not unpacked in time" }
             Start-Sleep -Seconds 5
           }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
+          Write-Host "STAGE install ok terminal_bytes=$((Get-Item 'C:\MT4\terminal.exe').Length) metaeditor_bytes=$((Get-Item 'C:\MT4\metaeditor.exe').Length)"
 
       - name: Compile Hourly_Rea.mq4
         shell: pwsh
         run: |
+          Write-Host "STAGE compile start"
           Copy-Item "MQL4\Experts\Hourly_Rea.mq4" "C:\MT4\MQL4\Experts\Hourly_Rea.mq4"
-          & "C:\MT4\metaeditor.exe" /compile:"C:\MT4\MQL4\Experts\Hourly_Rea.mq4" `
-            /inc:"C:\MT4\MQL4" /log:"C:\MT4\compile.log"
-          Start-Sleep -Seconds 5
+          $mp = Start-Process "C:\MT4\metaeditor.exe" -PassThru -Wait `
+            -ArgumentList '/compile:"C:\MT4\MQL4\Experts\Hourly_Rea.mq4"','/inc:"C:\MT4\MQL4"','/log:"C:\MT4\compile.log"'
           if (Test-Path "C:\MT4\compile.log") {
-            Get-Content "C:\MT4\compile.log" -Encoding Unicode | Write-Host
+            Get-Content "C:\MT4\compile.log" -Encoding Unicode |
+              ForEach-Object { Write-Host "MT4DIAG compile: $_" }
           }
           if (-not (Test-Path "C:\MT4\MQL4\Experts\Hourly_Rea.ex4")) {
-            throw "Hourly_Rea.ex4 not produced"
+            throw "ERROR: Hourly_Rea.ex4 not produced"
           }
+          Write-Host "STAGE compile ok ex4_bytes=$((Get-Item 'C:\MT4\MQL4\Experts\Hourly_Rea.ex4').Length)"
 
       - name: Install history files
         shell: pwsh
         run: |
+          Write-Host "STAGE history-install start"
           $targets = @()
           if (Test-Path "C:\MT4\history") {
             $targets += Get-ChildItem "C:\MT4\history" -Directory |
               ForEach-Object { $_.FullName }
           }
           $targets += "C:\MT4\history\default"
+          $targets += "C:\MT4\history\MetaQuotes-Demo"
           if ($env:MT4_DEMO_SERVER) {
             $targets += "C:\MT4\history\$env:MT4_DEMO_SERVER"
           }
           foreach ($dir in ($targets | Select-Object -Unique)) {
             New-Item -ItemType Directory -Force $dir | Out-Null
             Copy-Item "mt4data\*.hst" $dir -Force
-            Write-Host "history -> $dir"
+            Write-Host "STAGE history-install dir=$dir files=$((Get-ChildItem $dir -Filter '*.hst').Count)"
           }
           New-Item -ItemType Directory -Force "C:\MT4\tester\history" | Out-Null
           Get-ChildItem "C:\MT4\tester\history" -Filter "$env:SYMBOL*.fxt" `
@@ -193,12 +202,13 @@ jobs:
       - name: Generate tester config
         shell: pwsh
         run: |
+          Write-Host "STAGE config start demo_account=$(if ($env:MT4_DEMO_SERVER) {'set'} else {'absent'})"
           python tools/mt4/make_tester_config.py --symbol "$env:SYMBOL" `
             --direction "$env:DIRECTION" --period "$env:PERIOD" `
             --start "$env:START" --end "$env:END" `
             --spread-points "$env:TEST_SPREAD" --deposit "$env:DEPOSIT" `
             --out mt4cfg
-          if ($LASTEXITCODE -ne 0) { throw "make_tester_config failed" }
+          if ($LASTEXITCODE -ne 0) { throw "ERROR: make_tester_config failed" }
           New-Item -ItemType Directory -Force "C:\MT4\config" | Out-Null
           New-Item -ItemType Directory -Force "C:\MT4\tester" | Out-Null
           Copy-Item "mt4cfg\mt4-test.ini" "C:\MT4\config\mt4-test.ini" -Force
@@ -208,41 +218,76 @@ jobs:
       - name: Run MT4 strategy tester
         shell: pwsh
         run: |
+          Write-Host "STAGE tester start demo_account=$(if ($env:MT4_DEMO_SERVER) {'set'} else {'absent'})"
           $p = Start-Process "C:\MT4\terminal.exe" `
             -ArgumentList '/portable','config\mt4-test.ini' -PassThru `
             -WorkingDirectory "C:\MT4"
-          if (-not $p.WaitForExit(20 * 60 * 1000)) {
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-            throw "MT4 tester did not finish within 20 minutes"
+          # This window is tiny (hundreds of H1 bars); a healthy test
+          # finishes in well under a minute once it starts. Poll for
+          # exit/report instead of one blind 20-minute wait, so a
+          # terminal stuck on a first-run/account dialog fails fast
+          # with diagnostics instead of burning the whole budget.
+          $deadline = (Get-Date).AddMinutes(10)
+          $reportSeenAt = $null
+          while ((Get-Date) -lt $deadline) {
+            if ($p.HasExited) { break }
+            $rep = Get-Item "C:\MT4\mt4-report.htm" -ErrorAction SilentlyContinue
+            if ($rep -and $rep.Length -gt 0) {
+              if (-not $reportSeenAt) {
+                $reportSeenAt = Get-Date
+                Write-Host "STAGE tester report-written bytes=$($rep.Length)"
+              } elseif (((Get-Date) - $reportSeenAt).TotalSeconds -gt 30) {
+                Write-Host "STAGE tester report present but terminal still running; stopping it"
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                break
+              }
+            }
+            Start-Sleep -Seconds 10
           }
-          Write-Host "terminal exit code: $($p.ExitCode)"
+          if (-not $p.HasExited) {
+            $fxt = Get-ChildItem "C:\MT4\tester\history" -Filter "$env:SYMBOL*.fxt" `
+              -ErrorAction SilentlyContinue
+            Write-Host "STAGE tester timeout report=$(if (Test-Path 'C:\MT4\mt4-report.htm') {'present'} else {'absent'}) fxt_files=$(@($fxt).Count)"
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "ERROR: MT4 tester did not finish within 10 minutes (terminal never exited)"
+          }
+          Write-Host "STAGE tester exited code=$($p.ExitCode)"
           Get-ChildItem "C:\MT4" -Filter "mt4-report*" -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "report file: $($_.Name) $($_.Length) bytes" }
+            ForEach-Object { Write-Host "STAGE tester report-file name=$($_.Name) bytes=$($_.Length)" }
+          if (-not (Test-Path "C:\MT4\mt4-report.htm")) {
+            throw "ERROR: terminal exited but mt4-report.htm was not produced"
+          }
 
       - name: Parse report (aggregate only)
         shell: pwsh
         run: |
+          Write-Host "STAGE parse-report start"
           python tools/mt4/parse_mt4_report.py `
             --report "C:\MT4\mt4-report.htm" --expect-deposit "$env:DEPOSIT"
-          if ($LASTEXITCODE -ne 0) { throw "report parse failed" }
+          if ($LASTEXITCODE -ne 0) { throw "ERROR: report parse failed" }
 
       - name: Diagnostics on failure
         if: failure()
         shell: pwsh
         run: |
-          Write-Host "== MT4 tree =="
-          Get-ChildItem "C:\MT4" -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host $_.Name }
-          Write-Host "== history dirs =="
-          Get-ChildItem "C:\MT4\history" -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host $_.FullName }
-          Write-Host "== tester history =="
+          Write-Host "MT4DIAG tree: $((Get-ChildItem 'C:\MT4' -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          Write-Host "MT4DIAG history-dirs: $((Get-ChildItem 'C:\MT4\history' -Directory -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')"
+          Get-ChildItem "C:\MT4\history" -Recurse -Filter "*.hst" -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "MT4DIAG hst $($_.Directory.Name)/$($_.Name) bytes=$($_.Length)" }
           Get-ChildItem "C:\MT4\tester\history" -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "$($_.Name) $($_.Length)" }
-          Write-Host "== logs (tail) =="
+            ForEach-Object { Write-Host "MT4DIAG tester-history $($_.Name) bytes=$($_.Length)" }
+          Write-Host "MT4DIAG report-present: $(Test-Path 'C:\MT4\mt4-report.htm')"
+          Write-Host "MT4DIAG ex4-present: $(Test-Path 'C:\MT4\MQL4\Experts\Hourly_Rea.ex4')"
           Get-ChildItem "C:\MT4\logs" -Filter "*.log" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
             ForEach-Object {
               Get-Content $_.FullName -Encoding Unicode -Tail 40 |
-                Where-Object { $_ -notmatch "Login|Password" } | Write-Host
+                Where-Object { $_ -notmatch "Password" } |
+                ForEach-Object { Write-Host "MT4DIAG log: $_" }
+            }
+          Get-ChildItem "C:\MT4\tester\logs" -Filter "*.log" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+            ForEach-Object {
+              Get-Content $_.FullName -Encoding Unicode -Tail 40 |
+                ForEach-Object { Write-Host "MT4DIAG tester-log: $_" }
             }
